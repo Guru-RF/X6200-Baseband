@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "status": "identity inventory only; no older-version hook maps",
+  "releases": [
+    {
+      "archive_release": "1.0.0",
+      "name": "x6200_mcu_v1.00_2024052901",
+      "plaintext_size": 267312,
+      "plaintext_sha256": "ddb1de480f0bf0fe009f7c2363d689b06ef4d01568ca4f075e8be471d77ac417",
+      "container_sha256": "429df05cb6b835816e039e55d72090bfddec0616994534e760325a8dab0bfce5",
+      "initial_stack": "0x24050000",
+      "reset_handler": "0x80242c0",
+      "image_end_exclusive": "0x8061430",
+      "trailing_ff_bytes": 8,
+      "load_address": "0x8020000"
+    },
+    {
+      "archive_release": "1.0.1",
+      "name": "x6200_mcu_20240726140156",
+      "plaintext_size": 524288,
+      "plaintext_sha256": "11696f1112462e4c75ccd9bd36703246127dd7f12750ed14a40b530f97f3d419",
+      "container_sha256": "a9fa001a85fb846f68abf9ad81a37d931bd00eaa4ead4a11ad050ed21a3a98d4",
+      "initial_stack": "0x24050000",
+      "reset_handler": "0x80248a0",
+      "image_end_exclusive": "0x80a0000",
+      "trailing_ff_bytes": 0,
+      "load_address": "0x8020000"
+    },
+    {
+      "archive_release": "1.0.3",
+      "name": "x6200_mcu_20240924203603",
+      "plaintext_size": 524288,
+      "plaintext_sha256": "e722b1301122e80db2a66caec2c24f53be48993c54d35b0ffc56f8abfcf37cb3",
+      "container_sha256": "61e59a52e7c007c427d31f9de3b296e5568225efb93a1fd8df46028d48ffc3f1",
+      "initial_stack": "0x24050000",
+      "reset_handler": "0x80249a8",
+      "image_end_exclusive": "0x80a0000",
+      "trailing_ff_bytes": 0,
+      "load_address": "0x8020000"
+    },
+    {
+      "archive_release": "1.0.6",
+      "name": "x6200_mcu_20250111134652",
+      "plaintext_size": 524288,
+      "plaintext_sha256": "1b7606b657a89d011682ea6f41a84a910d76ab5fe5526f82f5dc54d86cc18685",
+      "container_sha256": "dca90387b70d9550448006310a69ea65625bec87f402c10df789deeb13ff12f3",
+      "initial_stack": "0x24050000",
+      "reset_handler": "0x80249c0",
+      "image_end_exclusive": "0x80a0000",
+      "trailing_ff_bytes": 0,
+      "load_address": "0x8020000"
+    },
+    {
+      "archive_release": "1.0.8",
+      "name": "x6200_mcu_20260820141208",
+      "plaintext_size": 524288,
+      "plaintext_sha256": "c3f7d028bc63e43fbb478a09e1032d46059b71efe217a60b576231866fbc2c0a",
+      "container_sha256": "9a19f97a5ad9e141a3663d222f984073bf0b18b38d4662604372a0036f9daa23",
+      "initial_stack": "0x24050000",
+      "reset_handler": "0x8024880",
+      "image_end_exclusive": "0x80a0000",
+      "trailing_ff_bytes": 0,
+      "load_address": "0x8020000"
+    }
+  ]
+}

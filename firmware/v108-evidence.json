@@ -1,0 +1,332 @@
+{
+  "schema_version": 1,
+  "status": "research-only; static observations and candidate hooks; no native TX integration or hardware validation",
+  "target": {
+    "name": "x6200_mcu_20260820141208",
+    "load_address": "0x8020000",
+    "plaintext_size": 524288,
+    "plaintext_sha256": "c3f7d028bc63e43fbb478a09e1032d46059b71efe217a60b576231866fbc2c0a"
+  },
+  "architecture": {
+    "classification": "STM32H7/Cortex-M7-class image inferred from AXI SRAM0x24000000, D2 SRAM0x30000000, cache control and double-precision FPU instructions",
+    "exact_part": "not identified from the application image",
+    "x6100_settings_compatible": false
+  },
+  "startup": {
+    "reset": "0x08024880",
+    "system_init": "0x08023db4",
+    "libc_init": "0x08048150",
+    "main": "0x08022a18",
+    "data": {
+      "ram_start": "0x24000000",
+      "ram_end_exclusive": "0x240056d8",
+      "flash_source": "0x0806ea50"
+    },
+    "bss": {
+      "start": "0x240056d8",
+      "end_exclusive": "0x24027d24"
+    },
+    "heap_start": "0x24027d28",
+    "initial_stack": "0x24050000",
+    "payload_flash_reservation": null,
+    "payload_ram_reservation": null
+  },
+  "control": {
+    "source": "gdyuldin/X6200Control v0.1.1; supplied image static decode",
+    "raw_receiver": "0x24027864",
+    "raw_bytes": 216,
+    "raw_mirror": "0x240276e0",
+    "desired_parameters": "0x240277b8",
+    "active_parameters": "0x24027b48",
+    "native_compressor_state": "0x2400c060",
+    "current_vfo_pointer_cell": "0x2400080c",
+    "current_vfo_mode_offset": 32,
+    "compressor_enable_offset": 118,
+    "compressor_level_offset": 119,
+    "register_collisions": {
+      "25": "X6200 bit4 ordinary enable; X6100 r13 bit4 bypass. Native level decoding differs.",
+      "36": "X6200 WFM RX equalizer, collides with X6100 CESSB register36.",
+      "37": "X6200 microphone equalizer; do not repurpose.",
+      "38": "No allocation in v0.1.1 enum is not proof it is free in current firmware."
+    },
+    "native_compressor_state_access": "Only three located literal references to0x2400c060: startup initializer0x08022e10 and parameter updater literals0x080429f0/0x08042b74. No direct DSP access identified; indirect accesses are not excluded. Do not infer a processing hook from this state name."
+  },
+  "signal_path": {
+    "first_engine": "0x0803195c",
+    "second_engine": "0x080339c8",
+    "sample_block_floats": 192,
+    "first_engine_float_vectors": [
+      "0x2400ae50",
+      "0x2400b150"
+    ],
+    "second_engine_float_vectors": [
+      "0x2400b450",
+      "0x2400b750"
+    ],
+    "first_engine_input_dma": "0x30000000",
+    "first_engine_output_dma": "0x30000c00",
+    "native_ptt_gate": null,
+    "sample_rate": "48kHz/96kHz/192kHz constants and variable decimation observed; exact CESSB insertion stage rate unproven",
+    "direction_limitation": "Direction and complex I/Q convention require explicit verification. In voice modes first engine performs Hilbert FIRs then A-B/B-A complementary outputs. The common31fa6 label is therefore NOT asserted to contain independent analytic I/Q for CESSB.",
+    "x6100_interpolation_compatible": false,
+    "second_engine_output_half": "0x30001200",
+    "shared_dma_limitation": "Both engines copy from input ring0x30000000 and write output ring0x30000c00/half0x30001200. DMA-ready flags identify buffer availability, not transmit state. Native RF/audio direction remains unproved."
+  },
+  "observations": [
+    {
+      "address": "0x8020000",
+      "expected_bytes": "0000052481480208",
+      "meaning": "Vector words: initial SP0x24050000; reset entry0x08024881 (Thumb).",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8024884",
+      "expected_bytes": "fff796fa",
+      "meaning": "Reset calls SystemInit0x08023db4 before C data initialization.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x80248b8",
+      "expected_bytes": "0000052400000024d856002450ea0608d8560024247d0224",
+      "meaning": "Startup literals: stack0x24050000, .data start0x24000000, .data end0x240056d8, flash initializer0x0806ea50, BSS start0x240056d8, BSS end0x24027d24.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x80248ae",
+      "expected_bytes": "23f04ffcfef7b1f8",
+      "meaning": "Reset calls C library init0x08048150 then main0x08022a18. Main call at0x080248b2 could be wrapped only after independent bootstrap/memory ownership validation.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8023da4",
+      "expected_bytes": "a46000240000052400040000287d0224",
+      "meaning": "Heap literals: pointer cell0x240060a4, stack upper bound0x24050000, reserved stack0x400, first heap address0x24027d28.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8022a6c",
+      "expected_bytes": "4b6943f400334b61bff34f8f",
+      "meaning": "Main sets SCB CCR I-cache enable bit17; cache initialization includes DSB/ISB.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8022abc",
+      "expected_bytes": "bff34f8f436943f480334361bff34f8fbff36f8f",
+      "meaning": "Main sets SCB CCR D-cache enable bit16; cache initialization includes DSB/ISB.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8023754",
+      "expected_bytes": "27ee011b",
+      "meaning": "Hardware double-precision floating-point vmul.f64. The X6100 Cortex-M4 fpv4-sp-d16 assumptions do not match this executable.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8025260",
+      "expected_bytes": "2de9f04f8c469e4601789bb04588836846686ff0",
+      "meaning": "OEM FIR decimation routine: reads factor byte0, numTaps halfword2, state pointer8, coefficients pointer4; divides block length by factor.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8025628",
+      "expected_bytes": "2de9f04f45681746d0f80890dc0802886ff04040",
+      "meaning": "OEM ordinary FIR routine: numTaps halfword0, state pointer4, coefficients pointer8; this is not X6100 FIR interpolation.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8039b90",
+      "expected_bytes": "70b50678154642688068c6b300f1140e08320024",
+      "meaning": "OEM biquad DF2T routine: stages byte0, state pointer4, coefficients pointer8; five coefficients and two state floats per stage.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8023700",
+      "expected_bytes": "08b52ded028b16f047fb",
+      "meaning": "TIM3 IRQ exists independently of high rate sample path; candidate timing measurement must identify complete nested interrupt coverage.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8023bf0",
+      "expected_bytes": "08b516f0d1f803480af0b4fcbde8084013f098bd",
+      "meaning": "TIM5 IRQ calls HAL handler then tails0x08037734. This dispatches both major signal processing paths.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8037750",
+      "expected_bytes": "faf704f9",
+      "meaning": "DSP dispatch calls0x0803195c.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8037778",
+      "expected_bytes": "fcf726b9",
+      "meaning": "DSP dispatch tails0x080339c8.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8031c30",
+      "expected_bytes": "0c08002448a8002400000030",
+      "meaning": "First engine literals: current VFO pointer cell0x2400080c, staging0x2400a848, input DMA ring0x30000000.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8031c40",
+      "expected_bytes": "50ae002450b100240000004fb8750024f8750024487b0224",
+      "meaning": "First engine literals: float vectors0x2400ae50 and0x2400b150, DF2T instances0x240075b8 and0x240075f8, active parameter block0x24027b48.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8031b16",
+      "expected_bytes": "01f043fa",
+      "meaning": "Candidate observation point: BL0x08032fa0, arguments r0=192, r1=mode. Original call must be preserved; signal-direction/scaling validation pending.",
+      "confidence": "candidate"
+    },
+    {
+      "address": "0x8031b5c",
+      "expected_bytes": "08f018f8",
+      "meaning": "First OEM biquad block call0x08039b90 with input/output0x2400ae50 and length192; conditional current-VFO field+20, descriptor0x240075b8.",
+      "confidence": "candidate"
+    },
+    {
+      "address": "0x8031b72",
+      "expected_bytes": "08f00df8",
+      "meaning": "Second conditional OEM biquad block call0x08039b90, descriptor0x240075f8.",
+      "confidence": "candidate"
+    },
+    {
+      "address": "0x8031bfc",
+      "expected_bytes": "fef732fc",
+      "meaning": "Voice-mode call0x08030464: r0=0x2400ae50, r1=192, r2=mode, r3=activeparams+0x76, s0=0.1*float[0x24000778]. It uses AGC-like state0x24006990 and AGC settings+0x103..109. Treat as a broader gain/telemetry routine; its semantic role must be established before replacement.",
+      "confidence": "candidate"
+    },
+    {
+      "address": "0x80307d8",
+      "expected_bytes": "90690024",
+      "meaning": "0x08030464 state pointer is0x24006990, not native compressor-state0x2400c060.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8031d24",
+      "expected_bytes": "3f1e0308451e03089f1d03089f1d0308591d0308a51f0308df1e0308df1e03087d1f03087d1f0308a51f0308a51f03089f1d0308",
+      "meaning": "First engine mode jump table: modes0/1 branch0x08031e3e/31e44; modes2/3 branch0x08031d9e; other entries include CW and AM/FM paths.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x80335d8",
+      "expected_bytes": "0d4ac02310b558b911460c48f2f720f80b4ac0230b481146bde81040",
+      "meaning": "Phase/FIR pair function executes ordinary FIR on192-sample vectors0x2400ae50 and0x2400b150 with descriptors0x24007670/0x24007664; mode input swaps descriptors.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8031fa6",
+      "expected_bytes": "854b1b78dbb2002b",
+      "meaning": "Common post-mode candidate has PC-relative ldr r3 followed by ldrb, then uxtb/cmp. Displaced literal target is0x24025074. This is NOT a verified CESSB I/Q hook: preceding SSB processing computes complementary A-B and B-A outputs.",
+      "confidence": "candidate"
+    },
+    {
+      "address": "0x8032518",
+      "expected_bytes": "000c0030",
+      "meaning": "First engine output DMA ring literal0x30000c00. Cache clean operations occur after packing.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8033d80",
+      "expected_bytes": "0c080024",
+      "meaning": "Second engine also obtains current VFO through pointer cell0x2400080c.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8031608",
+      "expected_bytes": "00803b46",
+      "meaning": "A12000.0f constant is used by filter-construction code; does not establish a12.5kHz sample stage.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x803194c",
+      "expected_bytes": "00803b47",
+      "meaning": "48000.0f constant used by signal-generation helper0x08031730.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8066d94",
+      "expected_bytes": "00803b480080bb4700803b47",
+      "meaning": "Filter rate table192000.0f,96000.0f,48000.0f selected by mode/rate configuration.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x80414ea",
+      "expected_bytes": "83f87720",
+      "meaning": "Raw command25 low four bits are decoded into desiredparams+0x77.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x80414fe",
+      "expected_bytes": "83f87620",
+      "meaning": "Raw command25 bit4 decoded into desiredparams+0x76.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8041714",
+      "expected_bytes": "b8770224c4050508e076022464780224",
+      "meaning": "Parser literals: desiredparams0x240277b8; diagnostic string; raw mirror0x240276e0; raw receiver0x24027864.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x80429bc",
+      "expected_bytes": "487b0224b877022470460224",
+      "meaning": "Updater literals: activeparams0x24027b48, desiredparams0x240277b8, global DSP settings0x24024670. These are distinct from main control block0x24024870.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x80429f0",
+      "expected_bytes": "60c00024ac0b05080000c040",
+      "meaning": "Native compressor state0x2400c060; log string; float6.0. Native level jump stores2,4,6,8 for levels0..3 despite header enum labels.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8044b54",
+      "expected_bytes": "f0b583b0f5f71ef9",
+      "meaning": "I2C event handler IRQ72; receives control and calibration data. This is separate from X6100 I2C ISR.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x809fffc",
+      "expected_bytes": "79469e24",
+      "meaning": "Final image word after FF padding; purpose/checksum algorithm not yet established. It must not be discarded or treated as proven unused flash.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8030b74",
+      "expected_bytes": "00291ddd0f4b4feac20c9fed0f6a00eb810103ebc202d2ed",
+      "meaning": "Per-channel routine is a one-pole DC blocker, not adjustable TX bandpass. It uses previous input/output state from0x24007df0 and feedback coefficient0x3f7fe000.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8035c88",
+      "expected_bytes": "000c00300000003000ed00e0200c0030385a0024",
+      "meaning": "Full-duplex DMA setup literals: output ring0x30000c00, input ring0x30000000, SCB0xe000ed00, output end0x30000c20, peripheral handle0x24005a38.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8035ab8",
+      "expected_bytes": "003c004057c000241ac700240c080024a80700241cc7002456c00024",
+      "meaning": "DMA callback literals include peripheral instance0x40003c00, ready byte0x2400c057, error byte0x2400c71a, current VFO pointer0x2400080c, half selector0x240007a8, sample counter0x2400c71c and mode11 ready byte0x2400c056. Ready bytes are not proved PTT signals.",
+      "confidence": "static"
+    },
+    {
+      "address": "0x8035478",
+      "expected_bytes": "48a800246c50022400ed00e0a807002400120030b85f0024",
+      "meaning": "Second engine endpoint literals: source0x2400a848, output flag0x2402506c, SCB0xe000ed00, DMA half selector0x240007a8, output half0x30001200, copy handle0x24005fb8. Both engines use the same duplex sample rings.",
+      "confidence": "static"
+    }
+  ],
+  "unresolved": [
+    "Prove native TX/RX routing and PTT/mode transition gates for each proposed callback.",
+    "Determine exact sample rate, amplitude and complex sign conventions at a CESSB insertion point. The r13 fixed FIR coefficients target a different rate.",
+    "Map current firmware microphone compressor and TX bandpass ownership without replacing AGC, power, ALC or telemetry behavior.",
+    "Choose payload flash and RAM only after complete memory, cache/MPU, bootloader erase and calibration ownership audit.",
+    "Design and audit a collision-free versioned control ABI; command36 already belongs to WFM RX EQ.",
+    "Validate ARM callback register/FPU/flags preservation, full ISR timing, nested stack and DMA cache maintenance.",
+    "Validate RF spectrum/power and rollback on target; no image builder or hardware writes performed."
+  ]
+}

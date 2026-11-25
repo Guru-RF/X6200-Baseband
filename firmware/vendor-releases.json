@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "releases": [
+    {
+      "version": "1.0.8",
+      "url": "https://radioddity.s3.amazonaws.com/2026-08-23_Xiegu_X6200_update_V1.0.8.zip",
+      "sha256": {
+        "2026-08-23 Xiegu X6200 update V1.0.8.pdf": "c25246106e10a81cc480cd03d8948b8eb0464ddd349b9edae3251fdc0ae22337",
+        "readme.1st": "02d1ddb26d833823ae3a5e8c34213720103c68462912365c51bc8da0fbd3b465",
+        "ReleaseNote-260820001(EN_CHS).txt": "2e16486969366bb42c6e9665a7f6f8981911343c723f2087e60ec0e505f9504c",
+        "sdcard.img": "a968d2786d5003012bcc8485d287fcde93739e018b22aeb93a89dbc695d0bc3f"
+      },
+      "release_note_image_sha256": "29620674020e748ffd70173f0b2920dc0174d2733232d92a2a512111e5228698",
+      "baseband_sha256": {
+        "x6200_mcu_20260820141208.xgf": "9a19f97a5ad9e141a3663d222f984073bf0b18b38d4662604372a0036f9daa23"
+      },
+      "archive_bytes": 371968732,
+      "archive_etag": "\"3ca0d3ce50a5b181b0698b186c9687ed-45\""
+    },
+    {
+      "version": "1.0.6",
+      "url": "https://radioddity.s3.amazonaws.com/2025-01-15_Xiegu_X6200_update_V1.0.6.zip",
+      "sha256": {
+        "2025-01-15 Xiegu X6200 update V1.0.6.pdf": "86589c152d16876d014eb1d34e94cf5d07dda41520b4efdd18459a88c45a44d3",
+        "readme.1st": "0ac390aabb1772108d5fb044c55005707cdf8b05b03b6d2227e6e7808433ab6b",
+        "ReleaseNote-250114001(EN_CHS).txt": "1695dac424390864d3222f427a6af960f868a142d19c777205da1587486d450a",
+        "sdcard.img": "e507e7ad98b3ca4e30407177f579717318e9718b1542c48c7532556627734514"
+      },
+      "release_note_image_sha256": "e507e7ad98b3ca4e30407177f579717318e9718b1542c48c7532556627734514",
+      "archive_bytes": 371909329,
+      "archive_etag": "\"daa1b8e7a9d5d2c95319fb847938ee92-45\"",
+      "baseband_sha256": {
+        "x6200_mcu_20250111134652.xgf": "dca90387b70d9550448006310a69ea65625bec87f402c10df789deeb13ff12f3"
+      }
+    },
+    {
+      "version": "1.0.3",
+      "url": "https://radioddity.s3.amazonaws.com/2024-10-14_Xiegu_X6200_update_V1.0.3.zip",
+      "sha256": {
+        "sdcard.img": "ce8426e31f8cde8da9684368c0f49a4495e923b865ac7f504d0685be24320b1f",
+        "2024-10-14 Xiegu X6200 update V1.0.3.pdf": "eb463cedd03df134577fabbca4f3a043a30a5a989e3d2340fa46ada9526d6808",
+        "readme.1st": "2297a3769f5994c5b7c05b1b05b0d128c880b8aaf6cd35754314d6cc982dc902",
+        "ReleaseNote-240924001.txt": "a32aca0dd8c3be7d69ae50ba41faa10ea8b7177b857d7fe8295890313a67aa49"
+      },
+      "release_note_image_sha256": "ce8426e31f8cde8da9684368c0f49a4495e923b865ac7f504d0685be24320b1f",
+      "archive_bytes": 371420874,
+      "archive_etag": "\"6dc7749acb38d750eb4f78003ffc3a97-45\"",
+      "baseband_sha256": {
+        "x6200_mcu_20240924203603.xgf": "61e59a52e7c007c427d31f9de3b296e5568225efb93a1fd8df46028d48ffc3f1"
+      }
+    },
+    {
+      "version": "1.0.1",
+      "url": "https://radioddity.s3.amazonaws.com/2024-08-01_Xiegu_X6200_update_V1.0.1.zip",
+      "sha256": {
+        "2024-08-01 Xiegu X6200 update V1.0.1.pdf": "ef7a48c0f537a032546db2f0bf6ba736b72a0d1d442d9a89f25f169ce3b3143d",
+        "readme.1st": "1597accbc38c718e37388951daac206dbcdba60cb32ec5ba74d971029bf6e306",
+        "ReleaseNote-20240727EN.txt": "e14be67d8a6b1452f8244ef7eb0a749c46c94463585afae475dc655ee237edb3",
+        "sdcard.img": "d5a09c0666908d30fa2625109d6bd1336797116253dfa91d17f084fef13781e8"
+      },
+      "release_note_image_sha256": "d5a09c0666908d30fa2625109d6bd1336797116253dfa91d17f084fef13781e8",
+      "archive_bytes": 369223699,
+      "archive_etag": "\"c4ede2bdb6d2bf6f3ba1763cf2aa28c2-45\"",
+      "baseband_sha256": {
+        "x6200_mcu_20240726140156.xgf": "a9fa001a85fb846f68abf9ad81a37d931bd00eaa4ead4a11ad050ed21a3a98d4"
+      }
+    },
+    {
+      "version": "1.0.0",
+      "url": "https://radioddity.s3.amazonaws.com/2024-07-25_Firmware_Release_for_Xiegu_X6200_V1.0.0_2024-05-30.zip",
+      "sha256": {
+        "2024-07-25 Release notes for Xiegu X6200 V1.0.0 as of 2024-05-30.pdf": "4e0ab666217631485cc559ef435e8af8a5066d2c7ab314ea5e410e098b49c985",
+        "readme.1st": "d63cdb4abc414134f06ac72294c4c7839f7edc41dc08a901321fa0b8802fe7fd",
+        "sdcard.img": "049c62be6d01559cde70b920a5166a5e7f1f77bf28a0ab8cd1cd92a299b20a6b"
+      },
+      "archive_bytes": 368556044,
+      "archive_etag": "\"ec3bb2474c31189fb44d10c7ba31b776-44\"",
+      "baseband_sha256": {
+        "x6200_mcu_v1.00_2024052901.xgf": "429df05cb6b835816e039e55d72090bfddec0616994534e760325a8dab0bfce5"
+      }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+/build/
+/results/
+/.venv/
+__pycache__/
+*.pyc
+*.xgf
+*.bin
+*.img
+*.zip
+*.elf
+*.o
+*.a
+*.map

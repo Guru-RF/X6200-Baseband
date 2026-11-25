@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "status": "Read-only static evidence; no vendor program executed and no hardware update attempted",
+  "sources": {
+    "vendor_release": "1.0.8",
+    "url": "https://radioddity.s3.amazonaws.com/2026-08-23_Xiegu_X6200_update_V1.0.8.zip",
+    "observed_sdcard_sha256": "a968d2786d5003012bcc8485d287fcde93739e018b22aeb93a89dbc695d0bc3f",
+    "release_note_sdcard_sha256": "29620674020e748ffd70173f0b2920dc0174d2733232d92a2a512111e5228698",
+    "release_note_checksum_matches": false,
+    "checksum_note": "Full downloaded sdcard.img passes ZIP CRC but differs from the bundled release-note SHA-256. Cause is unknown; do not describe it as vendor-authenticated by that checksum.",
+    "baseband": {
+      "path": "/usr/firmware/x6200_mcu_20260820141208.xgf",
+      "bytes": 524288,
+      "sha256": "9a19f97a5ad9e141a3663d222f984073bf0b18b38d4662604372a0036f9daa23",
+      "plaintext_sha256": "c3f7d028bc63e43fbb478a09e1032d46059b71efe217a60b576231866fbc2c0a"
+    },
+    "frontend": {
+      "path": "/usr/app_qt/x6200_ui_v100",
+      "bytes": 1684984,
+      "sha256": "26623266bfcd3ed4d2e08b03b9f023cef809579f5ed497899670fc01f66e9b2b",
+      "format": "Unstripped ELF32 little-endian ARM Linux EABI5 hard float executable"
+    },
+    "installed_rootfs_copy": "SD partition 3 contains rootfs.tar; its frontend and XGF hashes exactly match the SD Linux partition copies"
+  },
+  "sdcard_layout": {
+    "sector_bytes": 512,
+    "partitions": [
+      {"index": 1, "type": "FAT16", "start_sector": 2048, "sectors": 32768},
+      {"index": 2, "type": "Linux ext4", "start_sector": 34816, "sectors": 819200},
+      {"index": 3, "type": "FAT16", "start_sector": 854016, "sectors": 819200}
+    ],
+    "linux_installer": "/usr/share/emmc_sources/install_emmc.sh",
+    "linux_installer_sha256": "25b8f41e01e916c5dd7966d33613ce951536ac96f35b22c174a8608f2b2dd401",
+    "linux_installer_scope": "Writes Linux U-Boot at eMMC offset 8192, copies kernel/device tree and replaces the eMMC root filesystem. This script is not evidence of MCU flash erase behavior.",
+    "linux_bootloader": {
+      "path": "/usr/share/emmc_sources/u-boot-sunxi-with-spl.bin",
+      "bytes": 548864,
+      "sha256": "ccf63f9a558c725eb644b3246f786628b6c1c7cbecfb7f1a627fb54fafa2053e",
+      "scope": "Linux host U-Boot; not the baseband MCU IAP bootloader"
+    }
+  },
+  "frontend_update_path": {
+    "address_space": "ELF virtual addresses in the hashed frontend above",
+    "file_selection": "/usr/firmware/*.xgf",
+    "read_and_dispatch": {
+      "function": "UiFwUpgrade::upgradeFirmware(QString const&)",
+      "address": "0x0008c768",
+      "read_all_call": "0x0008c930",
+      "dispatch_call": "0x0008cc2c",
+      "finding": "QFile::readAll bytes are passed to sig_startUpgrade(QByteArray,int); no whole-file checksum, decryption, repacking or trailer removal was observed in this reviewed path"
+    },
+    "worker": {
+      "function": "XMWorker::slot_start(QByteArray,int)",
+      "address": "0x0008b16c",
+      "iap_request_signal": "0x800a at 0x0008b27c..0x0008b284",
+      "serial_wakeup": "Sends 'c' and waits for repeated 'y'/'Y' responses",
+      "connection": {"send": "c", "expect": "y", "call": "0x0008b500"},
+      "erase": {"send": "r", "expect": "g", "call": "0x0008b5cc"},
+      "program": {"send": "p", "expect": "g", "call": "0x0008b698"},
+      "transfer_call": "0x0008b854",
+      "finding": "Erase request contains no explicit flash start address or sector count; erase policy is owned by the unavailable MCU bootloader"
+    },
+    "xmodem": {
+      "send_file": "0x0009af9c",
+      "send_packet": "0x0009ae8c",
+      "data_bytes_per_packet": 1024,
+      "packet_prefix": "0x02, sequence low byte, complemented sequence low byte",
+      "packet_bytes": 1029,
+      "crc16_polynomial": "0x1021",
+      "crc16_initial": "0x0000",
+      "crc_byte_order": "high then low",
+      "partial_final_block_padding": "0xff at 0x0009b14c..0x0009b168",
+      "completion": "EOT 0x04 followed by ACK 0x06 at 0x0009b3d4..0x0009b404",
+      "limitation": "Transport CRC does not establish the MCU's firmware checksum, signature, length or trailer contract"
+    }
+  },
+  "mcu_boot_transition": {
+    "address_space": "Application plaintext loaded at 0x08020000",
+    "function_address": "0x08022588",
+    "bootloader_vector_base": "0x08000000",
+    "vtor_write": "0x080227ba..0x080227c0",
+    "msp_load": "0x080227c2..0x080227cc",
+    "reset_vector_call": "0x080227e2..0x080227ea",
+    "finding": "Application disables peripherals/caches and loads bootloader MSP/reset vector from 0x08000000/0x08000004",
+    "limitations": [
+      "Transition code identifies the installed bootloader entry; bootloader bytes and erase ranges are not supplied by this evidence",
+      "Bootloader/flash-sector strings exist in application data, but their references and runtime reachability have not been established",
+      "No separately named MCU bootloader file was found in /usr/firmware, boot FAT files or relevant installed-rootfs tar member names"
+    ]
+  },
+  "calibration_persistence": {
+    "save_routine": "0x0803b75c",
+    "load_routine": "0x0803b814",
+    "ram_record": "0x24024670",
+    "record_bytes": 507,
+    "i2c_handle": "0x240059e0",
+    "device_address_argument": "0xa0",
+    "memory_start": "0x1000",
+    "memory_end_exclusive": "0x11fb",
+    "memory_address_size_argument": 2,
+    "maximum_write_bytes": 64,
+    "inter_write_delay_ms": 10,
+    "write_call": "0x0803b7b8 -> 0x0802ab54",
+    "read_call": "0x0803b854 -> 0x0802adb4",
+    "finding": "Located calibration routines persist this record to I2C EEPROM and emit an EEPROM-calibrations-saved log",
+    "inference": "Read/write routine names and 16-bit memory-address interpretation follow the observed STM32 HAL I2C memory-transfer ABI; the firmware is stripped",
+    "limitation": "This identifies one calibration record, not all nonvolatile ownership, update preservation or rollback behavior. X6100 flash-sector calibration addresses must not be reused."
+  },
+  "unresolved_for_installation": [
+    "Exact MCU part and flash geometry",
+    "Bootloader implementation, application erase boundaries, accepted image length and checksum/trailer rules",
+    "All calibration/settings storage and preservation during interrupted updates",
+    "Rollback and recovery behavior on the actual target"
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "project": "Guru-RF/X6200-Baseband",
+  "status": "research-only; native firmware integration incomplete",
+  "test_only": true,
+  "installable": false,
+  "firmware_assets": [],
+  "advertised_capabilities": [],
+  "analysis_artifact": "build/tx-port.o",
+  "analysis_artifact_kind": "relocatable Cortex-M7 ELF; no placement or target hooks",
+  "target": {
+    "model": "X6200",
+    "stock_baseband_version": "V1.0.8",
+    "stock_build": "20260820141208",
+    "stock_plaintext_sha256": "c3f7d028bc63e43fbb478a09e1032d46059b71efe217a60b576231866fbc2c0a"
+  },
+  "reference_project": {
+    "url": "https://github.com/Guru-RF/X6100-Baseband",
+    "commit": "04c5b3aa70a1e5d0594d4d6ef1356e4caf5bdc18"
+  },
+  "portable_features": [
+    "CESSB core",
+    "compressor and gate",
+    "typed atomic configuration mailbox",
+    "TX filter callback contract",
+    "voice mode and laboratory activation gates"
+  ],
+  "native_integration": {
+    "hooks_verified": false,
+    "memory_placement_verified": false,
+    "control_transport_verified": false,
+    "rf_validated": false,
+    "rollback_validated": false
+  },
+  "license": {
+    "project_contributions": "GPL-3.0-or-later",
+    "attribution_notice": "NOTICE",
+    "upstream_dsp_permission": "unresolved"
+  }
+}
