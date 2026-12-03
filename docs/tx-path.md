@@ -34,6 +34,9 @@ The modulator produces complex baseband I/Q at 48 kHz. The automatic level
 control scales it, the result is queued in the FPGA's transmit staging ring, and
 the FPGA up-converts and drives the DAC. Forward and reflected power are
 measured after the PA and fed back into the level control and the protections.
+The forward detector reading is converted to RMS volts with a characteristic
+calibrated on the 40 m band; the residual frequency response of the tandem match
+is trimmed per band.
 
 ## Supported transmit modes
 

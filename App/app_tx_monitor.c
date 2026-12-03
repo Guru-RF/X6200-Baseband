@@ -35,31 +35,31 @@
 #define APP_TX_MON_BLOCK_SCANS 10u
 #define APP_TX_MON_TRIP_BLOCKS 12u
 
-/* Piecewise-linear detector calibration: raw ADC code -> RMS volts. */
-#define APP_TX_MON_DET_HI_RAW   207u
-#define APP_TX_MON_DET_HI_SLOPE 0.00852487f
-#define APP_TX_MON_DET_HI_OFF   1.70116705f
-#define APP_TX_MON_DET_LO_SLOPE 0.01189116f
-#define APP_TX_MON_DET_LO_OFF   1.00247660f
+/* Piecewise-linear detector calibration: raw ADC code -> RMS volts. Fitted on
+ * the 40 m detector response, so this curve is the zero reference for the
+ * per-band meter correction below. */
+#define APP_TX_MON_DET_HI_RAW   306u
+#define APP_TX_MON_DET_HI_SLOPE 0.00882522f
+#define APP_TX_MON_DET_HI_OFF   1.79224762f
+#define APP_TX_MON_DET_LO_SLOPE 0.01000673f
+#define APP_TX_MON_DET_LO_OFF   1.44287083f
 
-/* Clamp window for the per-band meter correction (dB). Positive scales the
- * reading up: the tandem-match detector under-reads with frequency. */
-#define APP_TX_MON_METER_CORR_DB_MIN (0.0f)
-#define APP_TX_MON_METER_CORR_DB_MAX (6.0f)
-
-/* Factory meter correction per TX calibration band, in the same order. */
+/* Factory meter correction per TX calibration band, in the same order. The
+ * raw-to-volt curve already models 40 m, so 40 m is 0 dB and the other bands
+ * carry their residual coupler/detector slope relative to it (negative where
+ * the band reads slightly high). */
 static const float s_meter_corr_default[APP_ALC_BAND_COUNT] = {
-    0.44f, // 160m
-    0.34f, // 80m
-    0.39f, // 60m
-    0.43f, // 40m
-    0.46f, // 30m
-    0.43f, // 20m
-    0.57f, // 17m
-    0.75f, // 15m
-    0.95f, // 12m
-    1.23f, // 10m
-    2.54f, // 6m
+    0.01f,  // 160m
+    -0.09f, // 80m
+    -0.04f, // 60m
+    0.00f,  // 40m
+    0.03f,  // 30m
+    0.00f,  // 20m
+    0.14f,  // 17m
+    0.32f,  // 15m
+    0.52f,  // 12m
+    0.80f,  // 10m
+    2.11f,  // 6m
 };
 
 static struct {
@@ -348,11 +348,6 @@ float App_TxMonitor_AdjustMeterCorrDb(float delta_db) {
         return 0.0f;
     }
     db = s_meter.db[band] + delta_db;
-    if (db < APP_TX_MON_METER_CORR_DB_MIN) {
-        db = APP_TX_MON_METER_CORR_DB_MIN;
-    } else if (db > APP_TX_MON_METER_CORR_DB_MAX) {
-        db = APP_TX_MON_METER_CORR_DB_MAX;
-    }
     s_meter.db[band]  = db;
     s_meter.scale     = Sdr_Db2Lin(db);
     Bsp_Irq_RestoreLow(irq);

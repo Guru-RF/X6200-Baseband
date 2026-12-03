@@ -9,6 +9,7 @@
 int App_CalBias_Init(void);
 int App_CalAlc_Init(void);
 int App_CalComp_Init(void);
+int App_CalTandem_Init(void);
 #if APP_IMD_ENABLE
 int App_CalImd_Init(void);
 #endif

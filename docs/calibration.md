@@ -37,6 +37,7 @@ silences its periodic output.
 | `o` | Enter the PA bias mode |
 | `a` | Enter the ALC (transmit level) mode |
 | `c` | Enter the microphone audio compressor mode |
+| `m` | Enter the tandem-match ADC calibration mode |
 | `u` | Enter the CPU usage mode |
 
 ## PA bias mode (`o`)
@@ -71,7 +72,9 @@ While transmitting, the mode prints the level, the learned transfer and slow
 gain, the measured forward power, the setpoint and the PA temperature once per
 second. The level adjusts the per-band drive; the meter correction compensates
 the frequency response of the tandem-match detector so the displayed power
-matches the true power on the higher bands.
+matches the true power. The correction is referenced to the 40 m detector
+response (40 m is zero): a band that reads slightly high carries a small
+negative correction, and the high bands carry a positive one.
 
 ## Microphone audio compressor mode (`c`)
 
@@ -86,6 +89,22 @@ matches the true power on the higher bands.
 While transmitting, the mode prints the input and output RMS levels, the applied
 gain and the threshold once per second. The compressor and voice clipper apply
 only to the microphone input; host and USB audio bypass them.
+
+## Tandem-match ADC calibration mode (`m`)
+
+| Key | Action |
+|---|---|
+| `t` | Toggle transmission |
+| `+` / `-` | Change the calibration carrier level by one step |
+| `p` | Print the current status |
+| `q` | Leave the mode |
+
+This mode verifies the forward detector calibration of the tandem match. The
+transmit branch generates a level-controlled unmodulated carrier, and the ALC is
+held open-loop for the duration, so the commanded level reaches the PA exactly.
+While transmitting, the mode prints the raw forward detector code a few times per
+second, to compare with an oscilloscope RMS reading. The level is set in dB below
+full scale.
 
 ## CPU usage mode (`u`)
 

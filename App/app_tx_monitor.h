@@ -41,9 +41,9 @@ void App_TxMonitor_NotifyTxStart(void);
 /* Select the active correction slot for a TX calibration band. Out-of-range
  * indexes are ignored. */
 void  App_TxMonitor_NotifyBand(uint8_t band);
-/* Nudge the active band's correction by delta_db (clamped to the factory
- * window), apply it and return the new value; delta_db == 0 just reads the
- * current value. Main-loop/console context, not ISR. */
+/* Nudge the active band's correction by delta_db, apply it and return the new
+ * value; delta_db == 0 just reads the current value. Main-loop/console context,
+ * not ISR. */
 float App_TxMonitor_AdjustMeterCorrDb(float delta_db);
 /* Restore the active band's factory correction and return it. Main-loop/console
  * context, not ISR. */

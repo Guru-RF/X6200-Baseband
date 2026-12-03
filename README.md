@@ -48,8 +48,9 @@ down-conversion, up-conversion and sample-rate decimation happen inside the FPGA
   safe-shutdown sequence.
 - **Control**: I2C command interface from the GUI application and a UART
   telemetry/waterfall link back to it.
-- **Service**: a serial console with calibration modes for PA bias, TX level and
-  the microphone audio compressor (Debug builds only).
+- **Service**: a serial console with calibration modes for PA bias, TX level, the
+  microphone audio compressor and the tandem-match forward detector (Debug builds
+  only).
 
 ## Not implemented yet
 

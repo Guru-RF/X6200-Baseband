@@ -100,6 +100,16 @@ typedef struct {
     float         env_step;
 } AppRadioCarrier;
 
+/* Tandem-match ADC calibration carrier: a steady DC on I, zero on Q. It is
+ * generated open-loop (the console tandem mode holds the ALC in bypass), so the
+ * published IQ equals the commanded level. FULL_SCALE is a hair below unity so
+ * the float -> Q1.31 conversion in App_Radio_TxPublish cannot round up to 2^31
+ * and overflow. */
+#define APP_RADIO_CAL_CARRIER_FULL_SCALE 0.999f
+
+static float s_cal_carrier_db;
+static float s_cal_carrier_amp;
+
 typedef enum {
     APP_RADIO_TX_IN_NONE = 0,
     APP_RADIO_TX_IN_MIC,
@@ -467,13 +477,23 @@ static void radio_tune_carrier_block(uint32_t n, float *i, float *q) {
     }
 }
 
+/* Fill one block of the tandem-match calibration carrier: a constant DC level
+ * on I, zero on Q. Runs in the I2S DMA ISR. */
+static void radio_cal_carrier_block(uint32_t n, float *i, float *q) {
+    for (uint32_t k = 0u; k < n; ++k) {
+        i[k] = s_cal_carrier_amp;
+        q[k] = 0.0f;
+    }
+}
+
 /* Select the single TX audio input. MTX always takes the host line-in, CIVPTT
  * and digital modes take the USB line-in, and voice modes take the microphone.
- * Tune carriers and CW do not use audio. */
+ * Tune carriers, CW and the calibration carriers do not use audio. */
 static AppRadioTxInput audio_tx_input_select(AppPttSource source, SdrModulation mode) {
     if (source == APP_PTT_SOURCE_ATU_TUNE ||
         source == APP_PTT_SOURCE_SWR_SCAN ||
         source == APP_PTT_SOURCE_TWO_TONE ||
+        source == APP_PTT_SOURCE_TANDEM_CAL ||
         mode == SDR_MOD_CW || mode == SDR_MOD_CWR) {
         return APP_RADIO_TX_IN_NONE;
     }
@@ -668,6 +688,17 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
              * published peak is exactly the commanded IQ amplitude. */
             Sdr_TwoTone_Process(DRV_CODEC_BLOCK_FRAMES, s_tx_pub_f_i,
                                 s_tx_pub_f_q);
+            App_Radio_TxPublish(s_tx_pub_f_i, s_tx_pub_f_q,
+                                DRV_CODEC_BLOCK_FRAMES);
+            if (stream_record) {
+                radio_stream_push_silence();
+            }
+        } else if (s_tx_source == APP_PTT_SOURCE_TANDEM_CAL) {
+            /* Tandem-match ADC calibration: a level-controlled DC carrier feeds
+             * the publish path directly. The ALC bypass keeps the amplitude
+             * open-loop, so the published IQ is exactly the commanded level. */
+            radio_cal_carrier_block(DRV_CODEC_BLOCK_FRAMES, s_tx_pub_f_i,
+                                    s_tx_pub_f_q);
             App_Radio_TxPublish(s_tx_pub_f_i, s_tx_pub_f_q,
                                 DRV_CODEC_BLOCK_FRAMES);
             if (stream_record) {
@@ -967,6 +998,25 @@ void App_Radio_SetTuneCarrier(bool on) {
     Bsp_Irq_RestoreLow(key);
 }
 
+void App_Radio_SetCalCarrierDb(float db) {
+    uint32_t key;
+
+    if (db > 0.0f) {
+        db = 0.0f;
+    } else if (db < APP_RADIO_CAL_CARRIER_DB_MIN) {
+        db = APP_RADIO_CAL_CARRIER_DB_MIN;
+    }
+
+    key = Bsp_Irq_SaveLow();
+    s_cal_carrier_db  = db;
+    s_cal_carrier_amp = Sdr_Db2Lin(db) * APP_RADIO_CAL_CARRIER_FULL_SCALE;
+    Bsp_Irq_RestoreLow(key);
+}
+
+float App_Radio_GetCalCarrierDb(void) {
+    return s_cal_carrier_db;
+}
+
 int App_Radio_Init(void) {
     int rc;
 
@@ -976,6 +1026,7 @@ int App_Radio_Init(void) {
     s_carrier.env        = 0.0f;
     s_carrier.env_step   = 1.0f / ((float)APP_RADIO_TUNE_RAMP_MS *
                                (float)BOARD_AUDIO_SAMPLE_RATE_HZ / 1000.0f);
+    App_Radio_SetCalCarrierDb(APP_RADIO_CAL_CARRIER_DB_MIN);
 
     Sdr_Resample_Init();
     Sdr_SSB_Init();

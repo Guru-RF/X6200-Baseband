@@ -30,7 +30,7 @@ static void set_blocked(bool on) {
 static bool any_source_active_locked(void) {
     return s_status.mtx || s_status.iptt || s_status.civptt || s_status.hptt ||
            s_status.cwkey || s_status.calib || s_status.atu_tune ||
-           s_status.swr_scan || s_status.two_tone;
+           s_status.swr_scan || s_status.two_tone || s_status.tandem_cal;
 }
 
 /* The host mtx flag keys TX only for non-CW modulations. In CW the host must
@@ -106,20 +106,21 @@ static void ptt_exti_cb(void *ctx) {
     App_Scheduler_Notify(APP_SCHED_EV_PTT);
 }
 
-/* ATU tune, SWR scan, calibration and the two-tone calibration key the PA
- * without the modulator, so they are allowed in any modulation. Every other
- * source needs a TX modulator. */
+/* ATU tune, SWR scan, calibration and the two-tone/tandem-match calibration
+ * key the PA without the modulator, so they are allowed in any modulation.
+ * Every other source needs a TX modulator. */
 static bool tx_mode_allowed(const AppPttStatus *st, bool scan_active) {
-    if (st->atu_tune || st->calib || st->two_tone || scan_active) {
+    if (st->atu_tune || st->calib || st->two_tone || st->tandem_cal ||
+        scan_active) {
         return true;
     }
     return Sdr_Tx_ModeSupported(App_RadioState_GetTxMode());
 }
 
 /* Split, RIT and XIT are already folded into GetTxFreq(). The SWR scan is an
- * antenna measurement over the whole 1.5..54 MHz range, and the two-tone
- * calibration is a bench tool with its own frequency control, so both bypass
- * the NVRAM transmit ranges and keep only the absolute upper limit. */
+ * antenna measurement over the whole 1.5..54 MHz range, and the two-tone and
+ * tandem-match calibrations are bench tools with their own frequency control, so
+ * all bypass the NVRAM transmit ranges and keep only the absolute upper limit. */
 static bool tx_freq_allowed(bool wide) {
     uint32_t freq = App_RadioState_GetTxFreq();
 
@@ -144,8 +145,9 @@ static void app_ptt_evaluate(void) {
     bool scan_request = scan_active && !App_Atu_IsTuning();
     bool request = (st.mtx && !modulation_is_cw(App_RadioState_GetTxMode())) ||
                    st.iptt || st.civptt || st.hptt || st.cwkey ||
-                   st.calib || st.atu_tune || st.two_tone || scan_request;
-    bool wide = scan_active || st.two_tone;
+                   st.calib || st.atu_tune || st.two_tone || st.tandem_cal ||
+                   scan_request;
+    bool wide = scan_active || st.two_tone || st.tandem_cal;
     AppRadioMode mode = App_Radio_GetRadioMode();
 
     if (!request) {
@@ -246,6 +248,10 @@ void App_Ptt_SetTwoTone(bool on) {
     set_host_flag(&s_status.two_tone, on, APP_PTT_SOURCE_TWO_TONE);
 }
 
+void App_Ptt_SetTandemCal(bool on) {
+    set_host_flag(&s_status.tandem_cal, on, APP_PTT_SOURCE_TANDEM_CAL);
+}
+
 bool App_Ptt_IsSwrScanActive(void) {
     return s_swr_scan_out;
 }
@@ -268,7 +274,7 @@ void App_Ptt_ForceRx(void) {
     uint32_t key = Bsp_Irq_SaveLow();
     if (s_status.mtx || s_status.iptt || s_status.civptt || s_status.hptt ||
         s_status.calib || s_status.atu_tune || s_status.swr_scan ||
-        s_status.two_tone) {
+        s_status.two_tone || s_status.tandem_cal) {
         s_status.blocked = true;
     }
     Bsp_Irq_RestoreLow(key);
