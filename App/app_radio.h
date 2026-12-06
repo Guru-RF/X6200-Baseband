@@ -71,9 +71,9 @@ void App_Radio_SetTuneCarrier(bool on);
  * APP_PTT_SOURCE_TANDEM_CAL the TX branch generates a steady DC on I, zero on
  * Q, at the level set here. Generated open-loop (the caller holds the ALC in
  * bypass), so the published IQ equals the commanded level. db is clamped to
- * APP_RADIO_CAL_CARRIER_DB_MIN..0 dBFS. Main-loop/console context, not ISR.
+ * 0 dBFS; the calibration floor is the caller's policy. Main-loop/console
+ * context, not ISR.
  */
-#define APP_RADIO_CAL_CARRIER_DB_MIN (-40.0f)
 void  App_Radio_SetCalCarrierDb(float db);
 float App_Radio_GetCalCarrierDb(void);
 

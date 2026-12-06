@@ -100,13 +100,11 @@ typedef struct {
     float         env_step;
 } AppRadioCarrier;
 
-/* Tandem-match ADC calibration carrier: a steady DC on I, zero on Q. It is
- * generated open-loop (the console tandem mode holds the ALC in bypass), so the
- * published IQ equals the commanded level. FULL_SCALE is a hair below unity so
- * the float -> Q1.31 conversion in App_Radio_TxPublish cannot round up to 2^31
- * and overflow. */
+/* A hair below unity so the float -> Q1.31 conversion in App_Radio_TxPublish
+ * cannot round up to 2^31 and overflow. */
 #define APP_RADIO_CAL_CARRIER_FULL_SCALE 0.999f
 
+/* Silent until the console tandem mode sets a level. */
 static float s_cal_carrier_db;
 static float s_cal_carrier_amp;
 
@@ -1001,10 +999,9 @@ void App_Radio_SetTuneCarrier(bool on) {
 void App_Radio_SetCalCarrierDb(float db) {
     uint32_t key;
 
+    /* 0 dBFS is the generator ceiling; the calibration floor is the caller's. */
     if (db > 0.0f) {
         db = 0.0f;
-    } else if (db < APP_RADIO_CAL_CARRIER_DB_MIN) {
-        db = APP_RADIO_CAL_CARRIER_DB_MIN;
     }
 
     key = Bsp_Irq_SaveLow();
@@ -1026,7 +1023,6 @@ int App_Radio_Init(void) {
     s_carrier.env        = 0.0f;
     s_carrier.env_step   = 1.0f / ((float)APP_RADIO_TUNE_RAMP_MS *
                                (float)BOARD_AUDIO_SAMPLE_RATE_HZ / 1000.0f);
-    App_Radio_SetCalCarrierDb(APP_RADIO_CAL_CARRIER_DB_MIN);
 
     Sdr_Resample_Init();
     Sdr_SSB_Init();

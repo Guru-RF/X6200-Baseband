@@ -77,7 +77,7 @@
  * DAC code conversion also uses DRV_ADC_MON_VREF_MV and the 12-bit full scale.
  * K values tuned on hardware. This is not ALC.
  */
-#define BOARD_PA_BIAS_TEMP_REF_MC                   40000
+#define BOARD_PA_BIAS_TEMP_REF_MC                   20000
 #define BOARD_PA_BIAS_TEMP_K_FINAL_TENTHS_MV_PER_C  20
 #define BOARD_PA_BIAS_TEMP_K_DRIVE_TENTHS_MV_PER_C  30
 #define BOARD_VEXT_LOW_MV                11000u

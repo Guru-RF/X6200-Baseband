@@ -38,11 +38,11 @@
 /* Piecewise-linear detector calibration: raw ADC code -> RMS volts. Fitted on
  * the 40 m detector response, so this curve is the zero reference for the
  * per-band meter correction below. */
-#define APP_TX_MON_DET_HI_RAW   306u
-#define APP_TX_MON_DET_HI_SLOPE 0.00882522f
-#define APP_TX_MON_DET_HI_OFF   1.79224762f
-#define APP_TX_MON_DET_LO_SLOPE 0.01000673f
-#define APP_TX_MON_DET_LO_OFF   1.44287083f
+#define APP_TX_MON_DET_HI_RAW   138u
+#define APP_TX_MON_DET_HI_SLOPE 0.00885514f
+#define APP_TX_MON_DET_HI_OFF   1.75114772f
+#define APP_TX_MON_DET_LO_SLOPE 0.01384634f
+#define APP_TX_MON_DET_LO_OFF   1.06236225f
 
 /* Factory meter correction per TX calibration band, in the same order. The
  * raw-to-volt curve already models 40 m, so 40 m is 0 dB and the other bands

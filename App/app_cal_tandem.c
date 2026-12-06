@@ -16,9 +16,22 @@
  * the raw detector code can be matched by eye. */
 #define APP_CAL_TANDEM_REPORT_MS 250u
 #define APP_CAL_TANDEM_STEP_DB   0.2f
+/* Lowest carrier level the mode dials, in dBFS. Lower it to reach test points
+ * below the current floor. */
+#define APP_CAL_TANDEM_DB_MIN (-60.0f)
 
 static bool s_active;
 static bool s_tx_on;
+
+static float tandem_clamp_db(float db) {
+    if (db > 0.0f) {
+        return 0.0f;
+    }
+    if (db < APP_CAL_TANDEM_DB_MIN) {
+        return APP_CAL_TANDEM_DB_MIN;
+    }
+    return db;
+}
 
 static void tandem_report(void) {
     LOG_INFO("level=%.1f dB tx=%u", (double)App_Radio_GetCalCarrierDb(),
@@ -40,7 +53,7 @@ static void tandem_task(void) {
 static void tandem_enter(void) {
     s_active = true;
     s_tx_on  = false;
-    App_Radio_SetCalCarrierDb(APP_RADIO_CAL_CARRIER_DB_MIN);
+    App_Radio_SetCalCarrierDb(APP_CAL_TANDEM_DB_MIN);
     App_Alc_SetBypass(true);
     tandem_report();
 }
@@ -59,12 +72,12 @@ static void tandem_on_key(char c) {
         App_Ptt_SetTandemCal(s_tx_on);
         break;
     case '+':
-        App_Radio_SetCalCarrierDb(App_Radio_GetCalCarrierDb() +
-                                  APP_CAL_TANDEM_STEP_DB);
+        App_Radio_SetCalCarrierDb(tandem_clamp_db(App_Radio_GetCalCarrierDb() +
+                                                  APP_CAL_TANDEM_STEP_DB));
         break;
     case '-':
-        App_Radio_SetCalCarrierDb(App_Radio_GetCalCarrierDb() -
-                                  APP_CAL_TANDEM_STEP_DB);
+        App_Radio_SetCalCarrierDb(tandem_clamp_db(App_Radio_GetCalCarrierDb() -
+                                                  APP_CAL_TANDEM_STEP_DB));
         break;
     case 'p':
         break;
@@ -76,8 +89,7 @@ static void tandem_on_key(char c) {
 
 static void tandem_help(void) {
     LOG_INFO("tandem: t tx on/off, +/- %.1f dB (%.0f..0 dBFS), p print, q exit",
-             (double)APP_CAL_TANDEM_STEP_DB,
-             (double)APP_RADIO_CAL_CARRIER_DB_MIN);
+             (double)APP_CAL_TANDEM_STEP_DB, (double)APP_CAL_TANDEM_DB_MIN);
 }
 
 static const AppConsoleMode s_mode = {
