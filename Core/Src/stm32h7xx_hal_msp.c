@@ -70,7 +70,7 @@ void HAL_MspInit(void)
 
   /* System interrupt init*/
   /* PendSV_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(PendSV_IRQn, 3, 0);
+  HAL_NVIC_SetPriority(PendSV_IRQn, 6, 0);
 
   /* USER CODE BEGIN MspInit 1 */
 

@@ -9,6 +9,7 @@
 #include "board_config.h"
 #include "bsp_board.h"
 #include "bsp_boot.h"
+#include "bsp_i2c_bus.h"
 #include "bsp_log.h"
 #include "drv_charger.h"
 #include "drv_gauge.h"
@@ -34,12 +35,14 @@ static uint32_t         s_sec_div;
 static uint16_t         s_grace_s = BOARD_AUTO_OFF_GRACE_S;
 static uint16_t         s_countdown_s = BOARD_AUTO_OFF_COUNTDOWN_S;
 
-/* Phase 0: one-shot safe-off steps, run from the TIM6 tick (the I2C2 owner,
- * no bus guard needed). Transfer timeouts are bounded so a stuck bus cannot
- * stall the shutdown; the main loop keeps logging and kicking the IWDG. */
+/* Phase 0: one-shot safe-off steps, run from the TIM6 tick. The periodic path
+ * hands I2C2 to this sequence first (Bsp_I2c2_Abort); transfer timeouts are
+ * bounded so a stuck bus cannot stall the shutdown, while the main loop keeps
+ * logging and kicking the IWDG. */
 static void poweroff_phase0(void) {
     int rc;
 
+    Bsp_I2c2_Abort();
     rc = Drv_Charger_InhibitCharge();
     if (rc != 0) {
         LOG_ERROR("charger inhibit failed (%d)", rc);

@@ -7,13 +7,13 @@
 #include "drv_gauge.h"
 
 /*
- * Power/temperature protection core. App_Protect_Init()
- * runs one sample burst and evaluate() in the caller's thread, claims I2C2 and
- * starts the 10 ms TIM6 tick; from then on the tick runs the burst every
- * BOARD_PROTECT_SAMPLE_DIV ticks and compares thresholds every tick against
- * the cached snapshot. Charge is inhibited (and TX cut) on any trip; unknown
- * I2C data also inhibits charge. The snapshot is the only read-only view other
- * modules may take; I2C2 is owned by the tick (see bsp_i2c_bus.h).
+ * Power/temperature protection core. App_Protect_Init() runs one blocking
+ * sample burst and evaluate() in the caller's thread and starts the 10 ms TIM6
+ * tick. From then on the tick starts a non-blocking burst every
+ * BOARD_PROTECT_SAMPLE_DIV ticks (gauge/charger over the async I2C2 path) and
+ * compares thresholds every tick against the cached snapshot. Charge is
+ * inhibited (and TX cut) on any trip; unknown I2C data also inhibits charge.
+ * The snapshot is the only read-only view other modules may take.
  */
 
 typedef enum {

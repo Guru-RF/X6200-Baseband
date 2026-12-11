@@ -7,6 +7,8 @@
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
+#include "bsp_prof.h"
+#include "bsp_time.h"
 #include "bsp_uart.h"
 
 #define LOG_TAG "app.stream"
@@ -96,6 +98,19 @@ static struct {
     uint32_t rx_underruns;
     uint32_t uart_drops;
 } s_stats_last;
+
+#if BSP_PROF_ENABLE
+/* TEMPORARY bench instrumentation: wire pacing of telemetry sweeps. One
+ * LOG_INFO line per second. Remove with the measurement build. */
+static struct {
+    uint32_t done;
+    uint32_t last_ms;
+    uint32_t n;
+    uint32_t sum_ms;
+    uint32_t min_ms;
+    uint32_t max_ms;
+} s_tele_meas;
+#endif
 static uint8_t s_dma_buf[APP_STREAM_WIRE_MAX]
     __attribute__((section(".dma_d2"), aligned(32)));
 
@@ -105,6 +120,9 @@ static void stream_rx_task(void);
 static void stream_stats_task(void);
 static void stream_tx_done(int status, void *ctx);
 static void telemetry_step(void);
+#if BSP_PROF_ENABLE
+static void stream_telemetry_note_done(void);
+#endif
 
 static uint16_t tx_mask(void) {
     return APP_STREAM_TX_QUEUE - 1u;
@@ -291,6 +309,11 @@ static void stream_send_default_telemetry(const uint8_t *packet, size_t len) {
         s_stats.tx_drops++;
         Bsp_Irq_RestoreLow(base);
     }
+#if BSP_PROF_ENABLE
+    else {
+        stream_telemetry_note_done();
+    }
+#endif
 }
 
 /* Begin a chunked telemetry sweep. The caller keeps the packet unchanged until
@@ -305,6 +328,27 @@ static void telemetry_start(const uint8_t *packet, size_t len) {
     s_telem_send.active   = true;
     Bsp_Irq_RestoreLow(base);
 }
+
+#if BSP_PROF_ENABLE
+static void stream_telemetry_note_done(void) {
+    uint32_t now = Bsp_Time_GetMs();
+
+    if (s_tele_meas.n != 0u) {
+        uint32_t dt = now - s_tele_meas.last_ms;
+
+        s_tele_meas.sum_ms += dt;
+        if (dt < s_tele_meas.min_ms) {
+            s_tele_meas.min_ms = dt;
+        }
+        if (dt > s_tele_meas.max_ms) {
+            s_tele_meas.max_ms = dt;
+        }
+    }
+    s_tele_meas.last_ms = now;
+    s_tele_meas.n++;
+    s_tele_meas.done++;
+}
+#endif
 
 /* Queue up to APP_STREAM_TELEM_CHUNKS_PER_STEP chunks of the active sweep, then
  * let the pump start the next transfer. Encoding runs outside the mask; the
@@ -351,6 +395,9 @@ static void telemetry_step(void) {
             s_telem_send.off = off + n;
             if (s_telem_send.off >= s_telem_send.len) {
                 telemetry_cancel();
+#if BSP_PROF_ENABLE
+                stream_telemetry_note_done();
+#endif
             }
         }
         Bsp_Irq_RestoreLow(base);
@@ -431,6 +478,22 @@ static void stream_stats_task(void) {
     s_stats_last.rx_drops     = snapshot.rx_drops;
     s_stats_last.rx_underruns = snapshot.rx_underruns;
     s_stats_last.uart_drops   = uart_now;
+#if BSP_PROF_ENABLE
+    {
+        uint32_t avg = (s_tele_meas.n != 0u)
+                           ? (s_tele_meas.sum_ms / s_tele_meas.n) : 0u;
+        uint32_t min = (s_tele_meas.n != 0u) ? s_tele_meas.min_ms : 0u;
+
+        LOG_INFO("telem wire: done %u, ivl avg %u min %u max %u ms",
+                 (unsigned)s_tele_meas.done, (unsigned)avg, (unsigned)min,
+                 (unsigned)s_tele_meas.max_ms);
+        s_tele_meas.done    = 0u;
+        s_tele_meas.n       = 0u;
+        s_tele_meas.sum_ms  = 0u;
+        s_tele_meas.min_ms  = 0xFFFFFFFFu;
+        s_tele_meas.max_ms  = 0u;
+    }
+#endif
 }
 
 int App_Stream_Init(void) {
@@ -451,6 +514,9 @@ int App_Stream_Init(void) {
     telemetry_cancel();
     memset(&s_stats, 0, sizeof(s_stats));
     memset(&s_stats_last, 0, sizeof(s_stats_last));
+#if BSP_PROF_ENABLE
+    s_tele_meas.min_ms = 0xFFFFFFFFu;
+#endif
 
     if (Bsp_Uart_StartRx(BSP_UART_AUX) != 0) {
         LOG_ERROR("host uart rx start failed");

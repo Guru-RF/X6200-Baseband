@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -30,14 +31,30 @@ int Bsp_I2c_WriteReadTimeout(BspI2cBus bus, uint8_t addr,
                              uint32_t timeout_ms);
 
 /*
- * I2C2 ownership: the TIM6 protection tick owns the
- * gauge + charger bus. Bsp_I2c_Bus2Claim() is called once by App_Protect_Init()
- * just before TIM6 starts; after that a main-loop caller must wrap its I2C2
- * transfers in Bsp_I2c_Bus2GuardEnter()/Exit(). The guard masks TIM6_DAC_IRQn
- * only (not PRIMASK), so SysTick and the HAL timeouts keep running. A Bsp_I2c_*
- * call on BSP_I2C_BUS_2 without the guard and outside the TIM6 ISR is refused
- * with -4 instead of racing the HAL state machine.
+ * Asynchronous register access on I2C2, owned by the protection path.
+ *
+ * The synchronous calls above block on the HAL; on I2C2 that stall cannot
+ * survive a preemption by the deferred NR handler, because the I2C2 event ISR
+ * is not serviced during the stall and the byte is lost. These calls instead
+ * hand every byte to the I2C2 event ISR (priority above NR), so a transfer
+ * completes regardless of what preempts the caller. Bsp_I2c2_Start() returns
+ * immediately; the completion callback runs in the I2C2 event/error ISR.
+ *
+ * Only one transfer may be in flight; a second Start() is refused. The caller
+ * owns the buffers until the callback runs. On an immediate Start() failure
+ * (bus busy or HAL refused the request) the callback does not run and the
+ * negative return must be handled by the caller.
  */
-void Bsp_I2c_Bus2Claim(void);
-void Bsp_I2c_Bus2GuardEnter(void);
-void Bsp_I2c_Bus2GuardExit(void);
+typedef void (*BspI2cDoneFn)(int status, void *ctx);
+
+int  Bsp_I2c2_Start(uint8_t addr, const uint8_t *tx, size_t tx_len,
+                    uint8_t *rx, size_t rx_len,
+                    BspI2cDoneFn done, void *ctx);
+bool Bsp_I2c2_Busy(void);
+
+/* Release a stuck transfer (the HAL state machine dropped mid-flight). Used on
+ * the power-off path, which then uses the synchronous calls above. */
+void Bsp_I2c2_Abort(void);
+
+/* Forwarded by the shared HAL error callback (see bsp_i2c_slave.c). */
+void Bsp_I2c2_ErrorHandler(void);

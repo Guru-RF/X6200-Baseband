@@ -15,6 +15,8 @@
 #include "bsp_crc.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
+#include "bsp_prof.h"
+#include "bsp_time.h"
 #include "drv_hm_key.h"
 #include "sdr_rx.h"
 #include "sdr_squelch.h"
@@ -53,6 +55,22 @@ static uint32_t         s_v1_skip_frames;
 static uint32_t         s_v1_busy_frames;
 static telemetry_flow_t s_flow;
 static telemetry_flow_v1_t s_flow_v1 BSP_RAM_D1_BSS_32;
+
+#if BSP_PROF_ENABLE
+/* TEMPORARY bench instrumentation: telemetry generation cadence and drops.
+ * One LOG_INFO line per second. Remove with the measurement build. */
+static struct {
+    uint32_t calls;
+    uint32_t sent;
+    uint32_t skip_framing;
+    uint32_t skip_busy;
+    uint32_t last_ms;
+    uint32_t n;
+    uint32_t sum_ms;
+    uint32_t min_ms;
+    uint32_t max_ms;
+} s_tm;
+#endif
 
 /* Scale a physical value to 0.1 units and clamp it to the packet byte. */
 static uint8_t clamp_tenths(float value) {
@@ -218,13 +236,60 @@ static void fill_flow_v1(void) {
     s_flow_v1.hkey = sc.hkey;
 }
 
+#if BSP_PROF_ENABLE
+static void tm_note_sent(void) {
+    uint32_t now = Bsp_Time_GetMs();
+
+    if (s_tm.n != 0u) {
+        uint32_t dt = now - s_tm.last_ms;
+
+        s_tm.sum_ms += dt;
+        if (dt < s_tm.min_ms) {
+            s_tm.min_ms = dt;
+        }
+        if (dt > s_tm.max_ms) {
+            s_tm.max_ms = dt;
+        }
+    }
+    s_tm.last_ms = now;
+    s_tm.n++;
+    s_tm.sent++;
+}
+
+static void telemetry_meas_task(void) {
+    uint32_t avg = (s_tm.n != 0u) ? (s_tm.sum_ms / s_tm.n) : 0u;
+    uint32_t min = (s_tm.n != 0u) ? s_tm.min_ms : 0u;
+
+    LOG_INFO("telem gen: calls %u sent %u skip frame %u busy %u, "
+             "ivl avg %u min %u max %u ms",
+             (unsigned)s_tm.calls, (unsigned)s_tm.sent,
+             (unsigned)s_tm.skip_framing, (unsigned)s_tm.skip_busy,
+             (unsigned)avg, (unsigned)min, (unsigned)s_tm.max_ms);
+
+    s_tm.calls        = 0u;
+    s_tm.sent         = 0u;
+    s_tm.skip_framing = 0u;
+    s_tm.skip_busy    = 0u;
+    s_tm.n            = 0u;
+    s_tm.sum_ms       = 0u;
+    s_tm.min_ms       = 0xFFFFFFFFu;
+    s_tm.max_ms       = 0u;
+}
+#endif
+
 static void flow_on_ready(void) {
+#if BSP_PROF_ENABLE
+    s_tm.calls++;
+#endif
     if (s_profile == 1u) {
         uint32_t crc;
 
         if (App_Stream_GetMode() != APP_STREAM_MODE_CUSTOM) {
             /* The new packet exceeds the single-frame SLIP buffer; it is only
              * sendable as COBS chunks. */
+#if BSP_PROF_ENABLE
+            s_tm.skip_framing++;
+#endif
             if (s_v1_skip_frames == 0u) {
                 LOG_WARN("telemetry profile 1 needs custom framing, packet skipped");
                 s_v1_skip_frames = APP_TELEMETRY_V1_WARN_FRAMES;
@@ -235,6 +300,9 @@ static void flow_on_ready(void) {
         }
         s_v1_skip_frames = 0u;
         if (App_Stream_TelemetryPending()) {
+#if BSP_PROF_ENABLE
+            s_tm.skip_busy++;
+#endif
             /* The previous sweep still reads s_flow_v1; a new fill would
              * overwrite it mid-packet. */
             if (s_v1_busy_frames == 0u) {
@@ -254,6 +322,9 @@ static void flow_on_ready(void) {
         s_flow_v1.crc = crc;
         App_Stream_SendTelemetry((const uint8_t *)&s_flow_v1,
                                  TELEMETRY_FLOW_V1_SIZE);
+#if BSP_PROF_ENABLE
+        tm_note_sent();
+#endif
         return;
     }
 
@@ -263,6 +334,9 @@ static void flow_on_ready(void) {
         return;
     }
     App_Stream_SendTelemetry((const uint8_t *)&s_flow, TELEMETRY_FLOW_SIZE);
+#if BSP_PROF_ENABLE
+    tm_note_sent();
+#endif
 }
 
 int App_Telemetry_Init(void) {
@@ -273,6 +347,13 @@ int App_Telemetry_Init(void) {
         LOG_ERROR("spectrum ready handler not registered");
         return -1;
     }
+#if BSP_PROF_ENABLE
+    s_tm.min_ms = 0xFFFFFFFFu;
+    if (App_Scheduler_Add(telemetry_meas_task, 1000u) != 0) {
+        LOG_ERROR("telemetry meas task not registered");
+        return -1;
+    }
+#endif
     LOG_INFO("telemetry flow ready");
     return 0;
 }

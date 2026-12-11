@@ -20,12 +20,52 @@
 
 #define LOG_TAG "app.protect"
 
+#if BSP_PROF_ENABLE
+/* TEMPORARY bench instrumentation for the remaining synchronous burst work
+ * (ADC + adapter). The I2C2 gauge/charger/charge writes are non-blocking now,
+ * so they no longer appear as tick steps; a stall is caught by the job timeout
+ * in service_io(). Remove with the measurement build. */
+#define APP_PROTECT_SLOW_STEP_US 500u
+
+typedef enum {
+    APP_PROTECT_STEP_ADC = 0,
+    APP_PROTECT_STEP_ADAPTER,
+    APP_PROTECT_STEP_COUNT
+} AppProtectStep;
+
+static const char *const s_step_name[APP_PROTECT_STEP_COUNT] = {
+    "adc", "adapter",
+};
+static struct {
+    uint32_t max_us;
+    uint32_t over;
+} s_step[APP_PROTECT_STEP_COUNT];
+static uint32_t s_step_cpu_hz;
+#endif
+
 /* Charge state last written to the charger; UNSYNCED = not yet written. */
 typedef enum {
     APP_PROTECT_CHARGE_ALLOWED   = 0,
     APP_PROTECT_CHARGE_INHIBITED = 1,
     APP_PROTECT_CHARGE_UNSYNCED  = 2
 } AppProtectChargeState;
+
+/* One non-blocking I2C2 operation at a time, driven from the tick. */
+typedef enum {
+    APP_PROTECT_JOB_IDLE = 0,
+    APP_PROTECT_JOB_GAUGE,
+    APP_PROTECT_JOB_CHARGER,
+    APP_PROTECT_JOB_APPLY
+} AppProtectJob;
+
+/* Charge writes are a short ordered sequence; each step is one async transfer
+ * (WATCHDOG is a read-modify-write inside the driver). */
+typedef enum {
+    APP_PROTECT_APPLY_WATCHDOG = 0,
+    APP_PROTECT_APPLY_CURRENT,
+    APP_PROTECT_APPLY_VOLTAGE,
+    APP_PROTECT_APPLY_OPTION
+} AppProtectApplyStep;
 
 static AppProtectSnapshot    s_snap;
 static uint32_t              s_tick;
@@ -55,6 +95,23 @@ static bool s_pack_low;
 static bool s_soc_low;
 static bool s_dc_in_low;
 static bool s_batt_warning;
+
+/* Non-blocking I2C2 burst state. The completion flags/status are written by the
+ * I2C2 event ISR and consumed by the tick; the plan/scratch below is tick-only. */
+static AppProtectJob          s_job;
+static DrvGaugeMeas           s_gauge_rd;
+static DrvChargerStatus       s_charger_rd;
+static int                    s_gauge_rc;
+static int                    s_charger_rc;
+static volatile bool          s_gauge_done;
+static volatile bool          s_charger_done;
+static volatile bool          s_apply_done;
+static bool                   s_sample_pending;
+static bool                   s_apply_pending;
+static uint8_t                s_job_ticks;
+static AppProtectApplyStep    s_apply_plan[4];
+static uint8_t                s_apply_n;
+static uint8_t                s_apply_idx;
 
 static bool latch_high(bool state, int32_t value, int32_t trip,
                        int32_t release) {
@@ -120,43 +177,132 @@ static bool charge_inhibit_now(void) {
            s_batt_temp_high || s_batt_temp_low || s_cell_ov;
 }
 
-/* Push the desired charge state to the charger; retried on every burst when the
- * write did not take. While charging the current and voltage writes double as
- * the watchdog refresh. A long inhibit lets that watchdog lapse, which clears
- * the charger's regulation envelope, so both are rewritten to bring a lapsed
- * charger back up with a valid target instead of resuming at zero. */
-static void apply_charge(void) {
-    if (!s_snap.adapter_present) {
-        /* Charger is unpowered without the adapter; skip I2C writes and force
-         * a full re-sync once power returns. */
-        s_inhibit_written = APP_PROTECT_CHARGE_UNSYNCED;
+#if BSP_PROF_ENABLE
+static void protect_step_note(AppProtectStep step, uint32_t cycles) {
+    uint32_t us;
+
+    if (s_step_cpu_hz == 0u) {
         return;
     }
-    if (s_inhibit_desired) {
-        if (s_inhibit_written != APP_PROTECT_CHARGE_INHIBITED &&
-            Drv_Charger_InhibitCharge() == 0) {
-            s_inhibit_written = APP_PROTECT_CHARGE_INHIBITED;
-        }
-        return;
+    us = (uint32_t)(((uint64_t)cycles * 1000000u) / s_step_cpu_hz);
+    if (us > s_step[step].max_us) {
+        s_step[step].max_us = us;
     }
-    (void)Drv_Charger_SetChargeCurrent(charge_current_policy());
-    (void)Drv_Charger_SetChargeVoltage(DRV_CHARGER_CHG_VOLTAGE_MV);
-    if (s_inhibit_written != APP_PROTECT_CHARGE_ALLOWED &&
-        Drv_Charger_EnableCharge() == 0) {
-        s_inhibit_written = APP_PROTECT_CHARGE_ALLOWED;
+    if (us >= APP_PROTECT_SLOW_STEP_US) {
+        s_step[step].over++;
     }
 }
 
-/* Sample burst (0.5 s): ADC (vext + PA NTC) and the I2C2 gauge/charger words.
- * An ADC failure only invalidates the PA reading; it never touches the gauge
- * cache. The gauge/charger burst is atomic: any failed word leaves the old
- * cache in place and counts toward the unknown-data threshold. */
-static void sample_burst(void) {
-    DrvGaugeMeas     g = {0};
-    DrvChargerStatus c = {0};
-    uint16_t         raw = 0;
-    int32_t          pa_mc = 0;
-    int              rc;
+static void protect_step_report(void) {
+    for (uint32_t i = 0u; i < APP_PROTECT_STEP_COUNT; i++) {
+        if (s_step[i].max_us >= APP_PROTECT_SLOW_STEP_US) {
+            LOG_WARN("protect step %s max %u us, over %u", s_step_name[i],
+                     (unsigned)s_step[i].max_us, (unsigned)s_step[i].over);
+        }
+        s_step[i].max_us = 0u;
+        s_step[i].over   = 0u;
+    }
+}
+#endif
+
+/* Charge is applied asynchronously: the request only sets a pending flag, and
+ * the tick runs the write sequence through the non-blocking I2C2 path. A
+ * UNSYNCED state (first run, or the adapter just returned after a charger
+ * reset) rewrites current, voltage and option so the charger is brought back to
+ * a known envelope. While charging the current and voltage writes double as the
+ * SMBus watchdog refresh; a long inhibit lets that watchdog lapse on purpose. */
+static void apply_request(void) {
+    s_apply_pending = true;
+}
+
+static void apply_finish(void) {
+    s_apply_done = true;
+}
+
+static void apply_step(void);
+
+static void apply_write_done(int status, void *ctx) {
+    (void)ctx;
+    if (s_apply_plan[s_apply_idx] == APP_PROTECT_APPLY_OPTION && status == 0) {
+        s_inhibit_written = s_inhibit_desired ? APP_PROTECT_CHARGE_INHIBITED
+                                              : APP_PROTECT_CHARGE_ALLOWED;
+    }
+    s_apply_idx++;
+    if (s_apply_idx < s_apply_n) {
+        apply_step();
+    } else {
+        apply_finish();
+    }
+}
+
+static void apply_step(void) {
+    int rc;
+
+    switch (s_apply_plan[s_apply_idx]) {
+    case APP_PROTECT_APPLY_WATCHDOG:
+        rc = Drv_Charger_StartArmWatchdog(apply_write_done, 0);
+        break;
+    case APP_PROTECT_APPLY_CURRENT:
+        rc = Drv_Charger_StartSetChargeCurrent(charge_current_policy(),
+                                               apply_write_done, 0);
+        break;
+    case APP_PROTECT_APPLY_VOLTAGE:
+        rc = Drv_Charger_StartSetChargeVoltage(DRV_CHARGER_CHG_VOLTAGE_MV,
+                                               apply_write_done, 0);
+        break;
+    case APP_PROTECT_APPLY_OPTION:
+    default:
+        rc = Drv_Charger_StartSetChargeInhibit(s_inhibit_desired,
+                                               apply_write_done, 0);
+        break;
+    }
+    if (rc != 0) {
+        apply_finish();
+    }
+}
+
+static void apply_start(void) {
+    s_apply_n = 0u;
+    if (!s_snap.adapter_present) {
+        /* Charger is unpowered without the adapter; force a full re-sync once
+         * power returns. */
+        s_inhibit_written = APP_PROTECT_CHARGE_UNSYNCED;
+        return;
+    }
+    if (s_inhibit_written == APP_PROTECT_CHARGE_UNSYNCED) {
+        s_apply_plan[s_apply_n++] = APP_PROTECT_APPLY_WATCHDOG;
+        s_apply_plan[s_apply_n++] = APP_PROTECT_APPLY_CURRENT;
+        s_apply_plan[s_apply_n++] = APP_PROTECT_APPLY_VOLTAGE;
+        s_apply_plan[s_apply_n++] = APP_PROTECT_APPLY_OPTION;
+    } else if (s_inhibit_desired) {
+        if (s_inhibit_written != APP_PROTECT_CHARGE_INHIBITED) {
+            s_apply_plan[s_apply_n++] = APP_PROTECT_APPLY_OPTION;
+        }
+    } else {
+        s_apply_plan[s_apply_n++] = APP_PROTECT_APPLY_CURRENT;
+        s_apply_plan[s_apply_n++] = APP_PROTECT_APPLY_VOLTAGE;
+        if (s_inhibit_written != APP_PROTECT_CHARGE_ALLOWED) {
+            s_apply_plan[s_apply_n++] = APP_PROTECT_APPLY_OPTION;
+        }
+    }
+    if (s_apply_n == 0u) {
+        return;
+    }
+    s_job = APP_PROTECT_JOB_APPLY;
+    s_job_ticks = 0u;
+    s_apply_done = false;
+    s_apply_idx = 0u;
+    apply_step();
+}
+
+/* ADC (vext + PA NTC) and the adapter debounce: the synchronous part of a
+ * burst, shared by the periodic start and the blocking seed at init. */
+static void sample_adc_adapter(void) {
+    uint16_t raw = 0;
+    int32_t  pa_mc = 0;
+#if BSP_PROF_ENABLE
+    uint32_t pb_t0 = Bsp_Time_GetCycles();
+#endif
 
     if (Drv_AdcMon_Sample() != 0) {
         s_snap.pa_valid = false;
@@ -172,6 +318,10 @@ static void sample_burst(void) {
             s_snap.pa_valid = false;
         }
     }
+#if BSP_PROF_ENABLE
+    protect_step_note(APP_PROTECT_STEP_ADC, Bsp_Time_GetCycles() - pb_t0);
+    pb_t0 = Bsp_Time_GetCycles();
+#endif
 
     {
         bool raw_present = Bsp_Board_IsExternalDcPresent();
@@ -194,32 +344,39 @@ static void sample_burst(void) {
         }
     }
     if (s_snap.adapter_present && !s_adapter_present_prev) {
-        /* Power restored: the BQ24725 has reset to its defaults, so run a
-         * full bring-up again and immediately force an inhibit write to close
-         * the default-charge window before safe data is confirmed. */
-        (void)Drv_Charger_Init();
+        /* Power restored: the BQ24725 has reset to its defaults, so force a
+         * full current/voltage/option rewrite and close the default-charge
+         * window before safe data is confirmed. */
         s_inhibit_written = APP_PROTECT_CHARGE_UNSYNCED;
         s_inhibit_desired = true;
         s_charge_allow_samples = 0u;
-        apply_charge();
     }
     s_adapter_present_prev = s_snap.adapter_present;
+#if BSP_PROF_ENABLE
+    protect_step_note(APP_PROTECT_STEP_ADAPTER, Bsp_Time_GetCycles() - pb_t0);
+#endif
+}
 
-    rc = Drv_Gauge_ReadMeasurements(&g);
+/* Async completion callbacks (I2C2 event ISR): record the result only; the tick
+ * commits it, so no snapshot state is touched from the ISR. */
+static void gauge_done_cb(int status, void *ctx) {
+    (void)ctx;
+    s_gauge_rc = status;
+    s_gauge_done = true;
+}
+
+static void charger_done_cb(int status, void *ctx) {
+    (void)ctx;
+    s_charger_rc = status;
+    s_charger_done = true;
+}
+
+/* Commit a finished burst: any failed word keeps the old cache and counts
+ * toward the unknown-data threshold; then (re)decide the charge policy. */
+static void finish_burst(int rc) {
     if (rc == 0) {
-        if (s_snap.adapter_present) {
-            rc = Drv_Charger_ReadStatus(&c);
-        } else {
-            /* Without the adapter the bq24725 may be unpowered and not answer
-             * on I2C; that is expected, so keep the gauge data valid and skip
-             * the charger read instead of counting an unknown-data failure. */
-            c.option = 0u;
-            c.ac_ok = false;
-        }
-    }
-    if (rc == 0) {
-        s_snap.gauge = g;
-        s_snap.charger = c;
+        s_snap.gauge = s_gauge_rd;
+        s_snap.charger = s_charger_rd;
         s_snap.data_valid = true;
         s_fail_streak = 0u;
     } else if (s_fail_streak < 0xFFu) {
@@ -240,7 +397,113 @@ static void sample_burst(void) {
         }
     }
 
-    apply_charge();
+    apply_request();
+}
+
+/* Start the periodic burst: ADC/adapter now, then the gauge read asynchronously.
+ * Called only when no job is in flight. */
+static void sample_burst(void) {
+    sample_adc_adapter();
+    s_gauge_done = false;
+    if (Drv_Gauge_StartRead(&s_gauge_rd, gauge_done_cb, 0) != 0) {
+        /* Bus refused the start: record a failed burst so the fail streak and
+         * the charge policy still advance. */
+        s_gauge_rc = -1;
+        s_gauge_done = true;
+    }
+    s_job = APP_PROTECT_JOB_GAUGE;
+    s_job_ticks = 0u;
+}
+
+/* Synchronous seed used by App_Protect_Init before the tick (and the async
+ * path) start. */
+static void sample_burst_blocking(void) {
+    int rc;
+
+    sample_adc_adapter();
+    rc = Drv_Gauge_ReadMeasurements(&s_gauge_rd);
+    if (rc == 0 && s_snap.adapter_present) {
+        rc = Drv_Charger_ReadStatus(&s_charger_rd);
+    } else {
+        s_charger_rd.option = 0u;
+        s_charger_rd.ac_ok = false;
+    }
+    finish_burst(rc);
+}
+
+/* Advance the non-blocking burst/apply job and start queued work. Runs from the
+ * tick; an apply requested by evaluate() is picked up on the same tick. */
+static void service_io(void) {
+    if (s_job == APP_PROTECT_JOB_IDLE) {
+        s_job_ticks = 0u;
+    } else if (++s_job_ticks >= 20u) {
+        /* The async I2C2 path has no HAL timeout; a slave holding SCL would
+         * otherwise leave the job (and the protection data) stuck. 20 ticks =
+         * 200 ms, far above a normal burst. */
+        Bsp_I2c2_Abort();
+        s_job_ticks = 0u;
+        s_gauge_done = false;
+        s_charger_done = false;
+        s_apply_done = false;
+        if (s_job == APP_PROTECT_JOB_GAUGE || s_job == APP_PROTECT_JOB_CHARGER) {
+            finish_burst(-1);
+        }
+        s_job = APP_PROTECT_JOB_IDLE;
+    }
+
+    switch (s_job) {
+    case APP_PROTECT_JOB_GAUGE:
+        if (!s_gauge_done) {
+            return;
+        }
+        s_gauge_done = false;
+        if (s_gauge_rc == 0 && s_snap.adapter_present) {
+            s_charger_done = false;
+            if (Drv_Charger_StartReadStatus(&s_charger_rd, charger_done_cb, 0)
+                    == 0) {
+                s_job = APP_PROTECT_JOB_CHARGER;
+                s_job_ticks = 0u;
+                return;
+            }
+            finish_burst(-1);
+        } else {
+            /* Without the adapter the bq24725 may be unpowered and not answer
+             * on I2C; that is expected, so skip the charger read and keep the
+             * gauge data instead of counting an unknown-data failure. */
+            s_charger_rd.option = 0u;
+            s_charger_rd.ac_ok = false;
+            finish_burst(s_gauge_rc);
+        }
+        s_job = APP_PROTECT_JOB_IDLE;
+        break;
+    case APP_PROTECT_JOB_CHARGER:
+        if (!s_charger_done) {
+            return;
+        }
+        s_charger_done = false;
+        finish_burst(s_charger_rc);
+        s_job = APP_PROTECT_JOB_IDLE;
+        break;
+    case APP_PROTECT_JOB_APPLY:
+        if (s_apply_done) {
+            s_apply_done = false;
+            s_job = APP_PROTECT_JOB_IDLE;
+        }
+        break;
+    case APP_PROTECT_JOB_IDLE:
+    default:
+        break;
+    }
+
+    if (s_job == APP_PROTECT_JOB_IDLE) {
+        if (s_apply_pending) {
+            s_apply_pending = false;
+            apply_start();
+        } else if (s_sample_pending) {
+            s_sample_pending = false;
+            sample_burst();
+        }
+    }
 }
 
 /* ADC DMA health (100 Hz). The continuous DMA keeps transferring in hardware,
@@ -419,16 +682,16 @@ static void evaluate(void) {
         App_Ptt_ForceRx();
     }
 
-    /* A new inhibit trip is applied immediately; allowing charge is debounced
-     * in sample_burst(). */
+    /* A new inhibit trip is applied on the same tick; allowing charge is
+     * debounced in finish_burst(). */
     if (charge_inhibit_now() && !s_inhibit_desired) {
         s_inhibit_desired = true;
         s_charge_allow_samples = 0u;
-        apply_charge();
+        apply_request();
     } else if (s_cell_uv != cell_uv_prev && !s_inhibit_desired) {
         /* Weak-cell edge: switch precharge <-> normal current without waiting
          * for the next 0.5 s burst. */
-        apply_charge();
+        apply_request();
     }
 
     flags = 0u;
@@ -490,12 +753,20 @@ static void protect_tick(void *ctx) {
     (void)ctx;
     s_tick++;
     if ((s_tick % BOARD_PROTECT_SAMPLE_DIV) == 0u) {
-        sample_burst();
+        s_sample_pending = true;
     }
+    service_io();
     evaluate();
+    /* evaluate() may have requested an inhibit; start it on the same tick. */
+    service_io();
     /* Bias compensation shares this tick and applies its own 20/40 ms dividers. */
     App_PaTempComp_Tick10ms();
     App_Power_Tick();
+#if BSP_PROF_ENABLE
+    if ((s_tick % 100u) == 0u) {
+        protect_step_report();
+    }
+#endif
 }
 
 void App_Protect_GetSnapshot(AppProtectSnapshot *out) {
@@ -522,6 +793,9 @@ void App_Protect_SetChargeEnabled(bool enabled) {
 }
 
 int App_Protect_Init(void) {
+#if BSP_PROF_ENABLE
+    s_step_cpu_hz = Bsp_Time_GetCpuHz();
+#endif
     /* Turn the PA temperature trip/release into raw-code thresholds once. If
      * the model cannot be inverted, latch the TX cut (fail-safe). */
     if (Drv_AdcMon_PaRawFromTempMc(BOARD_PA_TEMP_HIGH_MC,
@@ -533,12 +807,12 @@ int App_Protect_Init(void) {
         s_pa_ntc_release_code = 0xFFFFu;
     }
 
-    /* First burst in thread context, before the claim: cached data is fresh
-     * before the tick starts and no false inhibit appears. */
-    sample_burst();
+    /* First burst in thread context, before the tick and the async path take
+     * over: cached data is fresh before the tick starts and no false inhibit
+     * appears. The charge write is queued and runs on the first tick. */
+    sample_burst_blocking();
     evaluate();
 
-    Bsp_I2c_Bus2Claim();
     if (Bsp_Time_StartTimer(BSP_TIME_TIMER_PROTECT, protect_tick, 0) != 0) {
         LOG_ERROR("tim6 start failed");
         return -1;

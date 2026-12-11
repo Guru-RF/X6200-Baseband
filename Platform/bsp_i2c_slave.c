@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 
+#include "bsp_i2c_bus.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
 #include "i2c.h"
@@ -137,6 +138,11 @@ void HAL_I2C_SlaveRxCpltCallback(I2C_HandleTypeDef *hi2c) {
  * normal and error paths mutually exclusive.
  */
 void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c) {
+    /* Shared by the I2C3 slave here and the I2C2 master path in bsp_i2c_bus. */
+    if (hi2c->Instance == I2C2) {
+        Bsp_I2c2_ErrorHandler();
+        return;
+    }
     if (hi2c->Instance != I2C3) {
         return;
     }

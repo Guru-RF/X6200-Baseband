@@ -30,3 +30,15 @@ typedef struct {
 int Drv_Gauge_Init(void);
 int Drv_Gauge_Shutdown(void);
 int Drv_Gauge_ReadMeasurements(DrvGaugeMeas *meas);
+
+/*
+ * Non-blocking measurement read on I2C2: every byte is serviced by the I2C2
+ * event ISR, so the read survives a preemption by the deferred NR handler. On
+ * completion status=0 and *meas is filled; status<0 leaves *meas untouched.
+ * The buffer must stay valid until the callback runs. Returns a negative code
+ * only when the read could not be started, in which case the callback does not
+ * run.
+ */
+typedef void (*DrvGaugeDoneFn)(int status, void *ctx);
+
+int Drv_Gauge_StartRead(DrvGaugeMeas *meas, DrvGaugeDoneFn done, void *ctx);

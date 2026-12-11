@@ -39,6 +39,7 @@ add_executable(${CMAKE_PROJECT_NAME})
 # The debug-UART console (calibration modes, profiler) is a development
 # feature: compiled in for Debug only, so stray bytes on DEBUG cannot switch
 # the device into a calibration mode in Release.
+#
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_compile_definitions(BSP_LOG_MAX_LEVEL=4)
     add_compile_definitions(BSP_PROF_ENABLE=1)

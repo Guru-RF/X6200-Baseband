@@ -4,8 +4,8 @@
 #include <stdint.h>
 
 #include "bsp_i2c_bus.h"
-#include "bsp_time.h"
 #include "bsp_log.h"
+#include "bsp_time.h"
 
 #define LOG_TAG "drv.charger"
 
@@ -37,11 +37,38 @@
 #define BQ24725_CHG_VOLTAGE_CODE_MV(mv) ((uint16_t)((mv) / 16u))
 #define BQ24725_CHG_VOLTAGE_SHIFT 4u
 
-/* Bounded per-transfer timeout: a burst runs in the TIM6 ISR, so a stuck bus
- * must fail quickly. At ~100 kHz a word transfer is ~1 ms. */
+/* Bounded per-transfer timeout for the synchronous calls; the periodic path
+ * uses the non-blocking I2C2 transfer instead. At ~100 kHz a word is ~1 ms. */
 #define BQ24725_XFER_TIMEOUT_MS 5u
 
+/* Register-pointer byte for the pointer-register reads; persists so an async
+ * transfer never reads a caller-scope buffer. */
+static const uint8_t s_option_reg = BQ24725_REG_CHARGE_OPTION;
+
 static DrvChargerRegs s_regs;
+/* Last ChargeOption known to be in the device. The non-blocking inhibit/allow
+ * write programs this shadow instead of read-modify-writing, so it must track
+ * every successful option write and every option read. The SMBus watchdog
+ * lives in this word, so writing the shadow also re-arms it. */
+static uint16_t s_option;
+
+/* Non-blocking register write state: shared between the caller (tick) and the
+ * I2C2 event ISR. */
+static uint8_t          s_w_reg;
+static DrvChargerDoneFn s_w_done;
+static void            *s_w_ctx;
+static uint8_t          s_w_tx[3];
+
+/* Non-blocking status-read state. */
+static DrvChargerStatus *s_st_out;
+static DrvChargerDoneFn  s_st_done;
+static void             *s_st_ctx;
+static uint8_t           s_st_rx[2];
+
+/* Non-blocking watchdog re-arm state (read option, then write it back). */
+static DrvChargerDoneFn  s_aw_done;
+static void             *s_aw_ctx;
+static uint8_t           s_aw_rx[2];
 
 static int charger_read_word(uint8_t reg, uint16_t *value) {
     uint8_t word[2];
@@ -59,6 +86,87 @@ static int charger_write_word(uint8_t reg, uint16_t value) {
                            (uint8_t)(value >> 8)};
     return Bsp_I2c_WriteTimeout(BSP_I2C_BUS_2, BQ24725_I2C_ADDR, tx, 3u,
                                 BQ24725_XFER_TIMEOUT_MS);
+}
+
+static int charger_set_charge_inhibit(bool inhibit) {
+    uint16_t option;
+    int rc = charger_read_word(BQ24725_REG_CHARGE_OPTION, &option);
+    if (rc != 0) {
+        return rc;
+    }
+    if (inhibit) {
+        option |= BQ24725_OPTION_CHARGE_INHIBIT;
+    } else {
+        option &= (uint16_t)~BQ24725_OPTION_CHARGE_INHIBIT;
+    }
+    rc = charger_write_word(BQ24725_REG_CHARGE_OPTION, option);
+    if (rc == 0) {
+        s_regs.charge_option = option;
+        s_option = option;
+    }
+    return rc;
+}
+
+/* Non-blocking write completion: cache the written word, then hand the result
+ * to the caller. The caller may start the next write from here. */
+static void charger_write_done(int status, void *ctx) {
+    DrvChargerDoneFn done = s_w_done;
+    void            *dc   = s_w_ctx;
+
+    (void)ctx;
+    s_w_done = 0;
+    s_w_ctx  = 0;
+    if (status == 0) {
+        uint16_t value = (uint16_t)s_w_tx[1] | ((uint16_t)s_w_tx[2] << 8);
+        switch (s_w_reg) {
+        case BQ24725_REG_CHARGE_CURRENT: s_regs.charge_current = value; break;
+        case BQ24725_REG_CHARGE_VOLTAGE: s_regs.charge_voltage = value; break;
+        case BQ24725_REG_CHARGE_OPTION:
+            s_regs.charge_option = value;
+            s_option = value;
+            break;
+        default: break;
+        }
+    }
+    if (done != 0) {
+        done(status, dc);
+    }
+}
+
+static int charger_start_write(uint8_t reg, uint16_t value,
+                               DrvChargerDoneFn done, void *ctx) {
+    s_w_tx[0] = reg;
+    s_w_tx[1] = (uint8_t)(value & 0xFFu);
+    s_w_tx[2] = (uint8_t)(value >> 8);
+    s_w_reg   = reg;
+    s_w_done  = done;
+    s_w_ctx   = ctx;
+    if (Bsp_I2c2_Start(BQ24725_I2C_ADDR, s_w_tx, 3u, 0, 0u,
+                       charger_write_done, 0) != 0) {
+        s_w_done = 0;
+        s_w_ctx  = 0;
+        return -2;
+    }
+    return 0;
+}
+
+static void charger_status_done(int status, void *ctx) {
+    DrvChargerDoneFn done = s_st_done;
+    void            *dc   = s_st_ctx;
+
+    (void)ctx;
+    s_st_done = 0;
+    s_st_ctx  = 0;
+    if (status == 0) {
+        uint16_t option = (uint16_t)s_st_rx[0] | ((uint16_t)s_st_rx[1] << 8);
+        s_st_out->option = option;
+        s_st_out->ac_ok = (option & BQ24725_OPTION_AC_PRESENT) != 0u;
+        s_regs.charge_option = option;
+        s_option = option;
+    }
+    if (done != 0) {
+        done(status, dc);
+    }
 }
 
 int Drv_Charger_Init(void) {
@@ -134,29 +242,12 @@ int Drv_Charger_Init(void) {
         return rc;
     }
 
+    s_option = s_regs.charge_option;
     return 0;
 }
 
 const DrvChargerRegs *Drv_Charger_GetRegs(void) {
     return &s_regs;
-}
-
-static int charger_set_charge_inhibit(bool inhibit) {
-    uint16_t option;
-    int rc = charger_read_word(BQ24725_REG_CHARGE_OPTION, &option);
-    if (rc != 0) {
-        return rc;
-    }
-    if (inhibit) {
-        option |= BQ24725_OPTION_CHARGE_INHIBIT;
-    } else {
-        option &= (uint16_t)~BQ24725_OPTION_CHARGE_INHIBIT;
-    }
-    rc = charger_write_word(BQ24725_REG_CHARGE_OPTION, option);
-    if (rc == 0) {
-        s_regs.charge_option = option;
-    }
-    return rc;
 }
 
 int Drv_Charger_EnableCharge(void) {
@@ -179,6 +270,7 @@ int Drv_Charger_ReadStatus(DrvChargerStatus *status) {
         return rc;
     }
     s_regs.charge_option = option;
+    s_option = option;
     status->option = option;
     status->ac_ok = (option & BQ24725_OPTION_AC_PRESENT) != 0u;
     return 0;
@@ -220,4 +312,102 @@ int Drv_Charger_SetChargeVoltage(uint32_t mv) {
         LOG_WARN("SetChargeVoltage error: %i", rc);
     }
     return rc;
+}
+
+int Drv_Charger_StartReadStatus(DrvChargerStatus *status, DrvChargerDoneFn done,
+                                void *ctx) {
+    if (status == 0) {
+        return -1;
+    }
+    s_st_out  = status;
+    s_st_done = done;
+    s_st_ctx  = ctx;
+    if (Bsp_I2c2_Start(BQ24725_I2C_ADDR, &s_option_reg, 1u, s_st_rx, 2u,
+                       charger_status_done, 0) != 0) {
+        s_st_done = 0;
+        s_st_ctx  = 0;
+        return -2;
+    }
+    return 0;
+}
+
+int Drv_Charger_StartSetChargeCurrent(uint32_t ma, DrvChargerDoneFn done,
+                                      void *ctx) {
+    uint16_t code;
+
+    if (ma < DRV_CHARGER_CHG_CURRENT_MIN_MA ||
+        ma > DRV_CHARGER_CHG_CURRENT_MAX_MA) {
+        return -1;
+    }
+    code = (uint16_t)(BQ24725_CHG_CURRENT_CODE_MA(ma)
+                      << BQ24725_CHG_CURRENT_SHIFT);
+    return charger_start_write(BQ24725_REG_CHARGE_CURRENT, code, done, ctx);
+}
+
+int Drv_Charger_StartSetChargeVoltage(uint32_t mv, DrvChargerDoneFn done,
+                                      void *ctx) {
+    uint16_t code;
+
+    if (mv < DRV_CHARGER_CHG_VOLTAGE_MIN_MV ||
+        mv > DRV_CHARGER_CHG_VOLTAGE_MAX_MV) {
+        return -1;
+    }
+    code = (uint16_t)(BQ24725_CHG_VOLTAGE_CODE_MV(mv)
+                      << BQ24725_CHG_VOLTAGE_SHIFT);
+    return charger_start_write(BQ24725_REG_CHARGE_VOLTAGE, code, done, ctx);
+}
+
+int Drv_Charger_StartSetChargeInhibit(bool inhibit, DrvChargerDoneFn done,
+                                      void *ctx) {
+    uint16_t option = s_option;
+
+    if (inhibit) {
+        option |= BQ24725_OPTION_CHARGE_INHIBIT;
+    } else {
+        option &= (uint16_t)~BQ24725_OPTION_CHARGE_INHIBIT;
+    }
+    return charger_start_write(BQ24725_REG_CHARGE_OPTION, option, done, ctx);
+}
+
+static void charger_arm_watchdog_written(int status, void *ctx) {
+    DrvChargerDoneFn done = s_aw_done;
+    void            *dc   = s_aw_ctx;
+
+    (void)ctx;
+    s_aw_done = 0;
+    s_aw_ctx  = 0;
+    if (done != 0) {
+        done(status, dc);
+    }
+}
+
+static void charger_arm_watchdog_read(int status, void *ctx) {
+    uint16_t option;
+
+    (void)ctx;
+    if (status != 0) {
+        charger_arm_watchdog_written(status, 0);
+        return;
+    }
+    option = (uint16_t)s_aw_rx[0] | ((uint16_t)s_aw_rx[1] << 8);
+    s_regs.charge_option = option;
+    option = (uint16_t)((option & (uint16_t)~BQ24725_OPTION_WATCHDOG_MASK) |
+                        BQ24725_OPTION_WATCHDOG_44S);
+    s_option = option;
+    if (charger_start_write(BQ24725_REG_CHARGE_OPTION, option,
+                            charger_arm_watchdog_written, 0) != 0) {
+        charger_arm_watchdog_written(-2, 0);
+    }
+}
+
+int Drv_Charger_StartArmWatchdog(DrvChargerDoneFn done, void *ctx) {
+    s_aw_done = done;
+    s_aw_ctx  = ctx;
+    if (Bsp_I2c2_Start(BQ24725_I2C_ADDR, &s_option_reg, 1u, s_aw_rx, 2u,
+                       charger_arm_watchdog_read, 0) != 0) {
+        s_aw_done = 0;
+        s_aw_ctx  = 0;
+        return -2;
+    }
+    return 0;
 }

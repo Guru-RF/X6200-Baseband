@@ -63,3 +63,30 @@ int                   Drv_Charger_ReadStatus(DrvChargerStatus *status);
 int                   Drv_Charger_SetChargeCurrent(uint32_t ma);
 int                   Drv_Charger_SetChargeVoltage(uint32_t mv);
 const DrvChargerRegs *Drv_Charger_GetRegs(void);
+
+/*
+ * Non-blocking variants for the periodic path: every byte is serviced by the
+ * I2C2 event ISR, so the transfer survives a preemption by the deferred NR
+ * handler. On completion status=0 and any output is filled; status<0 leaves the
+ * output untouched. A negative return only means the transfer could not be
+ * started, in which case the callback does not run. StartSetChargeInhibit()
+ * programs a shadow of ChargeOption (see the module contract), which also
+ * re-arms the SMBus watchdog.
+ */
+typedef void (*DrvChargerDoneFn)(int status, void *ctx);
+
+int Drv_Charger_StartReadStatus(DrvChargerStatus *status,
+                                DrvChargerDoneFn done, void *ctx);
+int Drv_Charger_StartSetChargeCurrent(uint32_t ma,
+                                      DrvChargerDoneFn done, void *ctx);
+int Drv_Charger_StartSetChargeVoltage(uint32_t mv,
+                                      DrvChargerDoneFn done, void *ctx);
+int Drv_Charger_StartSetChargeInhibit(bool inhibit,
+                                      DrvChargerDoneFn done, void *ctx);
+
+/*
+ * Read ChargeOption, set the SMBus watchdog bits, and write it back. Used after
+ * a charger reset (the adapter returned) when the option shadow cannot be
+ * trusted to still carry the watchdog configuration.
+ */
+int Drv_Charger_StartArmWatchdog(DrvChargerDoneFn done, void *ctx);
