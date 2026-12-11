@@ -1,3 +1,15 @@
+set(APP_NN_MODEL_DATA_C ${CMAKE_CURRENT_BINARY_DIR}/app_nn_model_data.c)
+add_custom_command(
+    OUTPUT ${APP_NN_MODEL_DATA_C}
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_SOURCE_DIR}/tools/gen_model_data.py
+            ${APP_NN_MODEL_FILE} ${APP_NN_MODEL_DATA_C}
+            --symbol cofilite_model_tflite
+    DEPENDS ${APP_NN_MODEL_FILE} ${CMAKE_SOURCE_DIR}/tools/gen_model_data.py
+    COMMENT "Generating model data from ${APP_NN_MODEL_FILE}"
+    VERBATIM
+)
+
 add_library(App STATIC
     app_main.c
     app_event.c
@@ -23,6 +35,7 @@ add_library(App STATIC
     app_stream.c
     app_scheduler.c
     app_fpga.c
+    ${APP_NN_MODEL_DATA_C}
 )
 
 if(APP_CONSOLE_ENABLE)
@@ -41,11 +54,13 @@ endif()
 
 target_include_directories(App PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR}
 )
 
 target_link_libraries(App PUBLIC
     Devices
     Platform
+    Tflm
 )
 
 add_subdirectory(SDR)

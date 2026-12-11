@@ -28,8 +28,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
 
-# Enable CMake support for ASM and C languages
-enable_language(C ASM)
+# Enable CMake support for ASM, C and C++ languages
+enable_language(C ASM CXX)
 
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
@@ -53,6 +53,13 @@ endif()
 
 # Two-tone IMD saturation calibration console mode (bench debug). Off by default
 # in every build type; enable explicitly with -DAPP_IMD_ENABLE=ON.
+# CoFi-Lite streaming core (w8a16) embedded in the NR module.
+set(APP_NN_MODEL_FILE
+    "${CMAKE_SOURCE_DIR}/App/SDR/models/cofilite_core_int16.tflite"
+    CACHE FILEPATH "Path to the .tflite model embedded in the firmware")
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
 option(APP_IMD_ENABLE "Two-tone IMD saturation calibration console mode" OFF)
 if(APP_IMD_ENABLE)
     add_compile_definitions(APP_IMD_ENABLE=1)
@@ -62,6 +69,9 @@ endif()
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
+
+# TensorFlow Lite Micro (generated tree) for the NR core.
+add_subdirectory(third_party/tflm)
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_SOURCE_DIR}/Middlewares/Third_Party/ARM_CMSIS/Include
@@ -96,9 +106,12 @@ list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
     App
+    Tflm
 
     # Add user defined libraries
 )
+
+set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 
 
 # Convert to bin file -> add conditional check?
