@@ -35,8 +35,9 @@ down-conversion, up-conversion and sample-rate decimation happen inside the FPGA
 
 - **RX**: LSB, USB (including digital voice modes), CW/CWR, AM/SAM, NFM (with
   selectable 15 / 10 / 7 kHz bandwidth profiles) and WFM demodulation, with
-  channel filtering, noise blanker, spectral noise reduction, notch, five-band
-  equalizer, AGC and squelch, plus a spectrum/waterfall stream for the host.
+  channel filtering, noise blanker, spectral noise reduction (a CoFi-Lite
+  derivative, see Credits), notch, five-band equalizer, AGC and squelch, plus a
+  spectrum/waterfall stream for the host.
 - **TX**: SSB (with CESSB), CW, AM/SAM and NFM modulation, a microphone audio compressor,
   a five-band microphone equalizer, automatic level control (per-band level, a
   ramp-anchored slow trim, fast peak protection, reflected-power clamp and
@@ -94,6 +95,17 @@ Pre-built firmware binaries are published on the GitHub [Releases](https://githu
 
 PA bias, and therefore transmit, is enabled on board revisions 0 and 1; on later
 revisions the firmware is receive-only by default.
+
+## Credits
+
+The spectral noise reduction is an adapted derivative of **CoFi-Lite**, an
+ultra-lightweight speech-enhancement model, ported to run on the MCU in this
+firmware. The model, its training code and the paper are by
+Leyan Yang, Dahan Wang, Xiaobin Rong, Jiadong Zhao and Jing Lu:
+
+- Original repository: <https://github.com/Acceleration123/CoFi-Lite>
+- Paper: *CoFi-Lite: Pushing the Limits of Ultra-Lightweight Speech Enhancement*,
+  IEEE Signal Processing Letters, 2026.
 
 ## Building
 
