@@ -118,7 +118,7 @@ static void app_init(void) {
     }
     App_Telemetry_Init();
     /* Owns the USART2 receive arming and the custom framing; must run before the
-     * host command task that drains the same port in the default framing. */
+     * task that drains the same port in the default framing. */
     App_Stream_Init();
     App_HostCmd_Init();
 #if APP_CONSOLE_ENABLE
