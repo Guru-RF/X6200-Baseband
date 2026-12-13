@@ -68,6 +68,14 @@
 
 #define AXP223_PMIC_WRITE_TIMEOUT_MS 100u
 
+/*
+ * The rail bring-up is retried: a rail still settling at boot, or a transient
+ * bus glitch, must not leave the PMIC unconfigured for the whole session. Each
+ * attempt re-runs the idempotent sequence from the start.
+ */
+#define AXP223_PMIC_INIT_ATTEMPTS       3u
+#define AXP223_PMIC_INIT_RETRY_DELAY_MS 20u
+
 typedef struct {
     uint8_t reg;
     uint8_t val;
@@ -117,26 +125,31 @@ static int pmic_write_seq(const PmicWrite *seq, size_t count) {
 }
 
 int Drv_Pmic_Init(void) {
-    int rc = pmic_write_seq(s_pmic_outputs_off,
+    int rc = 0;
+
+    for (uint8_t attempt = 0; attempt < AXP223_PMIC_INIT_ATTEMPTS; ++attempt) {
+        rc = pmic_write_seq(s_pmic_outputs_off,
                             sizeof(s_pmic_outputs_off) /
                                 sizeof(s_pmic_outputs_off[0]));
-    if (rc != 0) {
-        return rc;
-    }
-
-    rc = pmic_write_seq(s_pmic_voltage_set,
-                        sizeof(s_pmic_voltage_set) /
-                            sizeof(s_pmic_voltage_set[0]));
-    if (rc != 0) {
-        return rc;
-    }
-
-    Bsp_Time_DelayMs(10u);
-
-    rc = pmic_write_seq(s_pmic_enable,
-                        sizeof(s_pmic_enable) / sizeof(s_pmic_enable[0]));
-    if (rc == 0) {
-        LOG_DEBUG("init ok");
+        if (rc == 0) {
+            rc = pmic_write_seq(s_pmic_voltage_set,
+                                sizeof(s_pmic_voltage_set) /
+                                    sizeof(s_pmic_voltage_set[0]));
+        }
+        if (rc == 0) {
+            Bsp_Time_DelayMs(10u);
+            rc = pmic_write_seq(s_pmic_enable,
+                                sizeof(s_pmic_enable) /
+                                    sizeof(s_pmic_enable[0]));
+        }
+        if (rc == 0) {
+            LOG_DEBUG("init ok");
+            return 0;
+        }
+        LOG_DEBUG("init attempt %u failed (%d)", (unsigned)attempt + 1u, rc);
+        if (attempt + 1u < AXP223_PMIC_INIT_ATTEMPTS) {
+            Bsp_Time_DelayMs(AXP223_PMIC_INIT_RETRY_DELAY_MS);
+        }
     }
     return rc;
 }

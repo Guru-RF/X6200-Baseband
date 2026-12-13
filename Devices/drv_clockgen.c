@@ -94,6 +94,14 @@
 #define CLOCKGEN_VCO_MIN_HZ 2500000000u
 #define CLOCKGEN_VCO_MAX_HZ 2900000000u
 
+/*
+ * Probe and config are retried: the rails may still be settling at boot and a
+ * single transient bus failure must not leave the FPGA without its 122.88 MHz
+ * clock for the whole session.
+ */
+#define DRV_CLOCKGEN_INIT_ATTEMPTS       3u
+#define DRV_CLOCKGEN_INIT_RETRY_DELAY_MS 20u
+
 /* OD1 = INT + FRAC = (F_VCO / 2) / F_OUT1 (guide Eq.1); the FRAC part is
  * stored in the 30-bit OD1_offset field as FRAC * 2^24 (Eq.2/10, SSCE=0). */
 #define CLOCKGEN_FB_INT_HI    ((uint8_t)(DRV_CLOCKGEN_PLL_FB_INT >> 4))
@@ -269,10 +277,9 @@ static void clockgen_trace_dump(void) {
 }
 #endif
 
-int Drv_ClockGen_Init(void) {
+static int clockgen_program(void) {
     int rc = clockgen_probe();
     if (rc != 0) {
-        LOG_WARN("clock gen not found, continuing");
         return rc;
     }
 
@@ -305,4 +312,20 @@ int Drv_ClockGen_Init(void) {
 
     LOG_INFO("out1 %u Hz lvds", (unsigned)DRV_CLOCKGEN_OUT1_HZ);
     return 0;
+}
+
+int Drv_ClockGen_Init(void) {
+    int rc = -ENODEV;
+
+    for (uint8_t attempt = 0; attempt < DRV_CLOCKGEN_INIT_ATTEMPTS; ++attempt) {
+        rc = clockgen_program();
+        if (rc == 0) {
+            return 0;
+        }
+        LOG_DEBUG("init attempt %u failed (%d)", (unsigned)attempt + 1u, rc);
+        if (attempt + 1u < DRV_CLOCKGEN_INIT_ATTEMPTS) {
+            Bsp_Time_DelayMs(DRV_CLOCKGEN_INIT_RETRY_DELAY_MS);
+        }
+    }
+    return rc;
 }

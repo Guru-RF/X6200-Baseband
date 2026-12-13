@@ -5,6 +5,7 @@
 
 #include "bsp_exti.h"
 #include "bsp_irq.h"
+#include "bsp_iwdg.h"
 #include "bsp_log.h"
 #include "bsp_time.h"
 #include "main.h"
@@ -825,15 +826,17 @@ static uint8_t fpga_walk_byte(uint8_t value) {
 }
 
 static uint32_t fpga_walk_test(void) {
-    uint32_t errors = 0u;
-
     for (uint32_t i = 0; i < 256u; ++i) {
         if (fpga_walk_byte((uint8_t)i) != (uint8_t)i) {
-            errors++;
+            /* A byte that does not come back means the FPGA is not answering
+             * (e.g. its 122.88 MHz clock is absent), so continue the walk only
+             * wastes the recovery delay. */
+            Bsp_Iwdg_Kick();
             Bsp_Time_DelayMs(300u);
+            return 1u;
         }
     }
-    return errors;
+    return 0u;
 }
 
 static int fpga_read_version(uint8_t ver[3]) {
@@ -895,8 +898,7 @@ int Drv_Fpga_Init(const DrvFpgaCalib *calib) {
 
     errors = fpga_walk_test();
     if (errors != 0u) {
-        LOG_WARN("walk self-test %u/%u lines mismatched", (unsigned)errors,
-                 (unsigned)(256u - errors));
+        LOG_WARN("walk self-test failed");
     } else {
         LOG_INFO("walk self-test ok");
     }

@@ -1,10 +1,14 @@
 #include "app_fpga.h"
 
+#include <stdbool.h>
+
 #include "app_scheduler.h"
 #include "bsp_log.h"
 #include "drv_fpga.h"
 
 #define LOG_TAG "app.fpga"
+
+static bool s_status_task_added;
 
 /*
  * Arm a 0x02 read-status periodically. The driver sends it on the next PE10
@@ -24,8 +28,14 @@ int App_Fpga_Init(const DrvFpgaCalib *calib) {
     if (rc != 0) {
         LOG_WARN("fpga init failed (%d), continuing", rc);
     }
-    if (App_Scheduler_Add(fpga_status_task, 100u) != 0) {
-        LOG_WARN("fpga status task not scheduled");
+    /* The boot may call this again to recover from a missing clock; the status
+     * task must only be registered once. */
+    if (!s_status_task_added) {
+        if (App_Scheduler_Add(fpga_status_task, 100u) != 0) {
+            LOG_WARN("fpga status task not scheduled");
+        } else {
+            s_status_task_added = true;
+        }
     }
     return rc;
 }

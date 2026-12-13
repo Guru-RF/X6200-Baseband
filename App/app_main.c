@@ -1,5 +1,7 @@
 #include "app_main.h"
 
+#include <errno.h>
+
 #include "app_alc.h"
 #include "app_event.h"
 #include "app_fpga.h"
@@ -21,8 +23,10 @@
 #include "app_stream.h"
 #include "app_telemetry.h"
 #include "app_tx_monitor.h"
+#include "bsp_board.h"
 #include "bsp_init.h"
 #include "bsp_log.h"
+#include "bsp_time.h"
 #include "sdr_spectrum.h"
 
 #include "bsp_gpio.h"
@@ -42,24 +46,47 @@
 
 static void app_init(void) {
     int rc;
+    int clockgen_rc;
 
     Bsp_Init();
     Bsp_Log_Init();
     LOG_INFO("x6200_bb_fw boot");
+    /* Lit from boot until the host brings the radio up: a steady green marks the
+     * firmware as alive while it initializes. */
+    Bsp_Board_SetStatusLedGreen(true);
     App_Power_Init();
+    /* Let the PMIC rails settle before the clock generator is probed. */
+    Bsp_Time_DelayMs(100u);
     /* 5P49V6965 clock generator: OUT1 = 122.88 MHz to the FPGA. Runs after the
      * PMIC rails and before the FPGA/NVRAM/DSP consumers. */
-    rc = Drv_ClockGen_Init();
-    if (rc == 0) {
+    clockgen_rc = Drv_ClockGen_Init();
+    if (clockgen_rc == 0) {
         LOG_INFO("clock gen ok");
+    } else if (clockgen_rc == -ENODEV) {
+        LOG_WARN("clock gen not found (%d), continuing", clockgen_rc);
     } else {
-        LOG_WARN("clock gen init failed (%d), continuing", rc);
+        LOG_WARN("clock gen init failed (%d), continuing", clockgen_rc);
     }
     App_Nvram_Init();
     /* Latch the persisted charger-enable preference before the protection tick
      * starts; a stored 0 keeps the charger inhibited from the first burst. */
     App_Protect_SetChargeEnabled(App_Nvram_ChargeEnabled());
-    App_Fpga_Init(App_Nvram_FpgaCalib());
+    /* Let the 122.88 MHz output settle before the FPGA is brought up. */
+    Bsp_Time_DelayMs(40u);
+    rc = App_Fpga_Init(App_Nvram_FpgaCalib());
+    /* The FPGA answers only when its 122.88 MHz clock is present, so a failed
+     * probe is the one available confirmation that the 5P49V6965 is running:
+     * re-program the clock once and retry the FPGA before giving up. */
+    if (rc != 0 && clockgen_rc == 0) {
+        LOG_WARN("fpga not found (%d), re-running clock gen", rc);
+        if (Drv_ClockGen_Init() == 0) {
+            Bsp_Time_DelayMs(40u);
+            rc = App_Fpga_Init(App_Nvram_FpgaCalib());
+        }
+        if (rc != 0) {
+            LOG_ERROR("fpga still not found (%d) after clock gen retry", rc);
+        }
+    }
     Sdr_Spectrum_Init();
     App_Alc_Init();
     /* Event queues must exist before the radio can publish mode transitions. */
