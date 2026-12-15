@@ -409,7 +409,7 @@ void Sdr_AGC_Init(void)
 
     s_off_gain_lin = Sdr_Db2Lin(SDR_AGC_OFF_GAIN_DB);
 
-    s_noise_db           = 0.0f;
+    s_noise_db           = -50.0f;
     s_noise_delta_db     = 16.0f;
     s_current_gain_lin   = 1.0f;
     s_alpha_noise_up     = agc_alpha_from_blocks(SDR_AGC_NOISE_RISE_S *
