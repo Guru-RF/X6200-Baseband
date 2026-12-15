@@ -21,7 +21,16 @@
             "name": "Release",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "APP_ALC_PROBE": "OFF"
+            }
+        },
+        {
+            "name": "Release-AlcProbe",
+            "inherits": "Release",
+            "binaryDir": "${sourceDir}/build/Release",
+            "cacheVariables": {
+                "APP_ALC_PROBE": "ON"
             }
         }
     ],
@@ -33,6 +42,10 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "Release-AlcProbe",
+            "configurePreset": "Release-AlcProbe"
         }
     ]
 }

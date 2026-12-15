@@ -230,11 +230,6 @@ static struct {
     uint32_t      keepalive_ticks;
 } s_tune;
 
-/* TX mute countdown in PE10 ticks. While non-zero the TX service emits zeros;
- * the counter ticks on every TX sample, including when the staging ring is
- * empty. Written by Drv_Fpga_TxMute(), decremented in the PE10 ISR. */
-static volatile uint32_t s_tx_mute_ticks;
-
 /* FPGA identity read in Drv_Fpga_Init: firmware version bytes and the per-unit
  * calibration bytes copied from the EEPROM calib region. The calib is kept by
  * value so the driver owns its frame data. */
@@ -662,7 +657,6 @@ static void fpga_service_tx(void) {
     uint32_t rd = s_tx.rd;
     uint32_t wr = s_tx.wr;
     int32_t  gain = s_tx_gain_q15;
-    bool     muted = false;
 
     fpga_bus_send_opcode(DRV_FPGA_OP_TX_IQ);
 
@@ -670,29 +664,19 @@ static void fpga_service_tx(void) {
      * TX emits I then Q. The channel order may have to be swapped once TX is
      * verified on hardware.
      *
-     * The mute countdown runs before the empty-ring early exit so it always
-     * expires, even while no TX data is published. While muted the FPGA gets
-     * zeros; with data present the read pointer still advances as if the
-     * sample had been consumed, so stale audio cannot leave after the mute.
-     *
      * An empty ring (rd == wr) emits zeros and leaves the read pointer alone:
      * the FPGA sends zeros from the entry into TX until the first published
      * block, and again after every underrun.
      */
-    if (s_tx_mute_ticks != 0u) {
-        s_tx_mute_ticks--;
-        muted = true;
-    }
-
     if (rd == wr) {
         fpga_bus_write_word(0);
         fpga_bus_write_word(0);
         return;
     }
 
-    if (muted || gain == 0) {
-        /* Muted or fully limited: still consume the staged sample so stale
-         * audio cannot leave once the output reopens. */
+    if (gain == 0) {
+        /* Fully limited: still consume the staged sample so stale audio cannot
+         * leave once the output reopens. */
         fpga_bus_write_word(0);
         fpga_bus_write_word(0);
     } else if (gain == 32768) {
@@ -887,7 +871,6 @@ int Drv_Fpga_Init(const DrvFpgaCalib *calib) {
     s_tune.rx                     = (DrvFpgaTuning){ 0 };
     s_tune.tx                     = (DrvFpgaTuning){ 0 };
     s_tune.keepalive_ticks        = 0u;
-    s_tx_mute_ticks               = 0u;
     s_state.fftdec_requested      = DRV_FPGA_FFTDEC_DEFAULT;
     fpga_sample_rate_config(DRV_FPGA_FFTDEC_DEFAULT);
     s_raw.epoch_m                 = s_state.m_samples;
@@ -964,22 +947,6 @@ void Drv_Fpga_SetRxFrequency(uint32_t freq_hz) {
 
 void Drv_Fpga_SetTxFrequency(uint32_t freq_hz) {
     fpga_publish_tuning(&s_tune.tx, true, freq_hz);
-}
-
-void Drv_Fpga_TxMute(uint32_t ms) {
-    /* ms * 48 ticks/ms; keep the conversion in 64 bits so long values cannot
-     * wrap. Overlapping requests extend the mute instead of shortening it. */
-    uint64_t       ticks = ((uint64_t)ms * BOARD_AUDIO_SAMPLE_RATE_HZ) / 1000u;
-    uint32_t       primask;
-
-    if (ticks > UINT32_MAX) {
-        ticks = UINT32_MAX;
-    }
-    primask = Bsp_Irq_Save();
-    if (s_tx_mute_ticks < (uint32_t)ticks) {
-        s_tx_mute_ticks = (uint32_t)ticks;
-    }
-    Bsp_Irq_Restore(primask);
 }
 
 void Drv_Fpga_GetVersion(uint8_t ver[3]) {

@@ -12,6 +12,16 @@ typedef enum {
     APP_RADIO_MODE_OFF
 } AppRadioMode;
 
+/* Silence published at the output while the RX/TX switch (pin diodes) settles
+ * after entering TX: the transition ends by then and the FPGA switch adds its
+ * own delay, so the signal reaches the air clear of the step. Single source of
+ * truth for the iq_mute window (app_radio) and the CW envelope delay (sdr_cw). */
+#define APP_TX_SWITCH_SETTLE_MS 14u
+
+/* Time to let the LPF relay sequence and the analog TX path settle after a band
+ * change; longer than APP_TX_SWITCH_SETTLE_MS because the relays are slower. */
+#define APP_RADIO_TX_RELAY_SETTLE_MS 120u
+
 int          App_Radio_Init(void);
 int          App_Radio_SetRadioMode(AppRadioMode mode);
 AppRadioMode App_Radio_GetRadioMode(void);
@@ -21,6 +31,11 @@ AppRadioMode App_Radio_GetRadioMode(void);
  * actually changes, 0 otherwise (or once the window has elapsed). Safe to call
  * from the codec ISR. */
 uint32_t App_Radio_TxSettleRemainingFrames(void);
+
+/* Extend the TX output silence to last at least ms from now; overlapping calls
+ * never shorten it. Used at TX entry for the switch settle and for a band-change
+ * relay settle. Safe from any context. */
+void App_Radio_TxMuteMs(uint32_t ms);
 
 /* Apply the speaker enable policy: headphones disconnected -> speaker on,
  * headphones connected -> speaker follows the host spmode setting. Debounces

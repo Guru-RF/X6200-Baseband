@@ -27,10 +27,6 @@
  *                               selected. The application supplies the final
  *                               frequency with split, RIT and XIT already
  *                               folded in.
- *  Drv_Fpga_TxMute()           — silence the FPGA TX output for the requested
- *                               time in milliseconds; the countdown runs on
- *                               every PE10 TX sample, including while the
- *                               staging ring is empty.
  *  Drv_Fpga_SetSampleRate()    — request an RX fftdec (0..3 -> M = 8/4/2/1).
  *                               The active rate is committed on the PE10 tick
  *                               that sends the matching control frame; until
@@ -190,7 +186,6 @@ typedef struct {
 int      Drv_Fpga_Init(const DrvFpgaCalib *calib);
 void     Drv_Fpga_SetRxFrequency(uint32_t freq_hz);
 void     Drv_Fpga_SetTxFrequency(uint32_t freq_hz);
-void     Drv_Fpga_TxMute(uint32_t ms);
 /* 3 version bytes read from the FPGA in Drv_Fpga_Init (0,0,0 if it did not
  * answer). Copied into ver[0..2]. */
 void     Drv_Fpga_GetVersion(uint8_t ver[3]);

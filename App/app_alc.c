@@ -57,13 +57,14 @@
  * blocks are already safe instead of open-loop. */
 #define APP_ALC_K_SEED_RATIO 1.5f
 #define APP_ALC_K_SEED (BOARD_TX_MAX_POWER_W * APP_ALC_K_SEED_RATIO)
-/* The ramp probe underestimates the operating-point transfer (the drive ramp
- * reaches only a lowered plateau and the detector lags it). One learned ratio
- * corrects the ramp anchor: it opens at APP_ALC_K_RATIO_INIT on a cold unit and
- * is refined once both estimates exist, so the anchor tracks each unit's measured
- * transfer instead of assuming one bias fits all. Held across bands, never below
- * unity (the probe is expected to read low). */
-#define APP_ALC_K_RATIO_INIT 2.0f
+/* The ramp probe reads slightly below the operating-point transfer. One learned
+ * ratio corrects the ramp anchor: it opens at APP_ALC_K_RATIO_INIT on a cold unit
+ * and is refined once both estimates exist, so the anchor tracks each unit's
+ * measured transfer instead of assuming one bias fits all. The switch settle
+ * removes the RX/TX preamp transient, so the probe is close to the real transfer
+ * and the seed only sits a little above unity; held across bands, never below
+ * unity. */
+#define APP_ALC_K_RATIO_INIT 1.2f
 #define APP_ALC_K_RATIO_ALPHA 0.25f
 
 /* The avg-window estimate may lead the slow drift, but no further than this
@@ -142,20 +143,15 @@
 /* Peak-input ripple (max-min)/min above which a modulated envelope disqualifies
  * the measurement for modes that are not known constant. */
 #define APP_ALC_RAMP_ENV_RIPPLE_MAX 0.5f
-/* Fewest samples a ratio run needs to be trusted. */
+/* Fewest aligned samples an amplitude fit needs to be trusted. */
 #define APP_ALC_RAMP_MIN_SAMPLES 4u
-/* Alignment search: the first forward scan above the detector floor is delayed
- * and lands at some unknown position within the ramp. Search that position over
- * this fraction of the ramp; the per-scan ratio of forward to drive derivative
- * is most constant at the true alignment. When no alignment stands out, the
- * earliest one is kept so the fit spans more of the ramp. */
-#define APP_ALC_RAMP_ALIGN_PCT 80u
-/* A later alignment must beat the running best by this factor in coefficient of
- * variation to displace it; otherwise the earliest equally good one wins. */
-#define APP_ALC_RAMP_ALIGN_CV_MARGIN 0.9f
-/* Fractional spread within which a run of derivative ratios counts as one linear
- * section; the transfer is taken from the longest such run. */
-#define APP_ALC_RAMP_RATIO_TOL 0.3f
+/* Detector transport delay, scans: measured on hardware (analysis/fwd_delay.md:
+ * tau ~ 6.2 ms ~ 40 scans, stable). The forward is aligned to the drive at this
+ * lag; a +-1 scan search around it absorbs per-unit spread. */
+#define APP_ALC_FWD_DELAY_SCANS 40u
+/* Output falling below the fitted transfer line by more than this fraction ends
+ * the fit: transistor saturation bends the forward down from the linear trend. */
+#define APP_ALC_RAMP_SAT_TOL 0.2f
 /* Observation cap in ADC scans: bounds the probe when no forward rise appears. */
 #define APP_ALC_RAMP_MAX_SCANS 512u
 
@@ -242,6 +238,8 @@ typedef struct {
 typedef struct {
     volatile float    tx_ramp;
     volatile bool     tx_ramp_active;
+    volatile bool     armed;   /* ramp started this transmission */
+    volatile uint32_t pos;     /* scans into the ramp, for the raised-cosine shape */
     volatile uint32_t steps;   /* ramp length of the current transmission, scans */
 } AlcTxRamp;
 
@@ -327,7 +325,8 @@ static struct {
     volatile float    s_f;
     volatile float    ripple;
     volatile bool     env_ok;
-    volatile uint32_t align;
+    volatile uint32_t tau;
+    volatile uint32_t floor;
     volatile uint32_t run;
 } s_ramp_info;
 
@@ -649,20 +648,21 @@ static void alc_ramp_probe_reset(bool const_env) {
     s_ramp.iq_max       = 0.0f;
 }
 
-/* Close the ramp probe: the drive ramp excites the PA; the per-scan ratio of the
- * forward and drive derivatives is the transfer (its square is K). The first
- * above-floor forward scan is delayed by the detector and lands at an unknown
- * position on the ramp, so sweep that position and keep the alignment whose
- * derivative ratio is the most self-consistent; then take the longest run of
- * ratios that stay within a fractional band as the linear front. The rounded
- * onset and any saturating shoulder fall outside that run. Applies the
- * applicability test and stashes the per-band result. Runs in the ADC DMA ISR
- * (or under the IRQ lock from App_Alc_NotifyTxStop). */
+/* Close the ramp probe: the drive ramp excites the PA and the forward is its
+ * delayed response, so with the forward aligned to the drive at the transport lag
+ * the two amplitudes are proportional (a_fwd = T * a_drive) across the linear
+ * region. Every above-floor sample is regressed least-squares up to the point
+ * where the dependency breaks (transistor saturation) or the ramp ends; the slope
+ * T is the amplitude transfer, its square is K. A +-1 scan lag search around the
+ * measured delay absorbs per-unit spread. Applies the applicability test and
+ * stashes the per-band result. Runs in the ADC DMA ISR (or under the IRQ lock
+ * from App_Alc_NotifyTxStop). */
 static void alc_ramp_probe_finalize(void) {
     uint32_t n       = s_ramp.count;
     uint32_t ramp_n  = (s_tx_ramp.steps < n) ? s_tx_ramp.steps : n;
     uint32_t first   = n;
-    uint32_t align   = 0u;
+    uint32_t lag     = APP_ALC_FWD_DELAY_SCANS;
+    uint32_t floor   = 0u;
     uint32_t run_len = 0u;
     float    k_ramp  = 0.0f;
     float    s_d     = 0.0f;
@@ -681,124 +681,76 @@ static void alc_ramp_probe_finalize(void) {
         }
     }
 
-    if (first < n && first + 1u < ramp_n) {
-        uint32_t align_max = (uint32_t)((uint64_t)ramp_n * APP_ALC_RAMP_ALIGN_PCT /
-                                        100u);
-        float    best_cv = 0.0f;
-        bool     have    = false;
-        uint32_t p;
+    if (first < n && first > lag) {
+        float    best_err = 0.0f;
+        uint32_t best_lag = 0u;
+        float    best_T   = 0.0f;
+        float    best_dm  = 0.0f;
+        uint32_t best_cnt = 0u;
+        uint32_t l;
 
-        /* Alignment: assume the first valid forward scan sits at ramp position p
-         * (p leading ramp scans were below the detector floor). The per-scan
-         * forward/drive derivative ratio is constant only at the true p. */
-        for (p = 0u; p <= align_max; p++) {
-            float    mean = 0.0f, sq = 0.0f;
+        for (l = (lag > 1u) ? lag - 1u : 1u; l <= lag + 1u; l++) {
+            float    sdd = 0.0f, sdf = 0.0f, sff = 0.0f;
             uint32_t cnt = 0u;
             uint32_t j;
 
-            for (j = first + 1u; j < n; j++) {
+            if (l >= ramp_n) {
+                break;
+            }
+            for (j = first; j < n; j++) {
                 int32_t m;
-                float   dd, df, r;
+                float   d, f;
 
-                if (!s_ramp.fwd_ok[j] || !s_ramp.fwd_ok[j - 1u]) {
+                if (!s_ramp.fwd_ok[j]) {
                     continue;
                 }
-                m = (int32_t)p + (int32_t)(j - first);
+                m = (int32_t)j - (int32_t)l;
                 if (m < 1 || (uint32_t)m >= ramp_n) {
+                    break;   /* ramp ended: no more aligned drive to compare */
+                }
+                d = s_ramp.a_drive[m];
+                f = s_ramp.a_fwd[j];
+                if (!(d > 0.0f) || !(f > 0.0f)) {
                     continue;
                 }
-                dd = s_ramp.a_drive[m] - s_ramp.a_drive[m - 1u];
-                if (!(dd > 1e-4f)) {
-                    continue;
+                if (cnt >= APP_ALC_RAMP_MIN_SAMPLES && sdd > 0.0f) {
+                    float t = sdf / sdd;
+
+                    if (f < t * d * (1.0f - APP_ALC_RAMP_SAT_TOL)) {
+                        break;   /* saturation: forward bent down from the line */
+                    }
                 }
-                df = s_ramp.a_fwd[j] - s_ramp.a_fwd[j - 1u];
-                r  = df / dd;
-                mean += r;
-                sq   += r * r;
+                sdd += d * d;
+                sdf += d * f;
+                sff += f * f;
                 cnt++;
             }
-            if (cnt < APP_ALC_RAMP_MIN_SAMPLES || mean <= 0.0f) {
-                continue;
-            }
-            mean /= (float)cnt;
-            {
-                float var = sq / (float)cnt - mean * mean;
-                float cv  = (var > 0.0f) ? sqrtf(var) / mean : 0.0f;
+            if (cnt >= APP_ALC_RAMP_MIN_SAMPLES && sdd > 0.0f && sff > 0.0f) {
+                float T   = sdf / sdd;
+                float e   = sff - 2.0f * T * sdf + T * T * sdd;
+                float err;
 
-                if (!have || cv < best_cv * APP_ALC_RAMP_ALIGN_CV_MARGIN) {
-                    best_cv = cv;
-                    align   = p;
-                    have    = true;
+                if (e < 0.0f) {
+                    e = 0.0f;
+                }
+                err = sqrtf(e) / sqrtf(sff);
+                if (best_cnt == 0u || err < best_err) {
+                    best_err = err;
+                    best_lag = l;
+                    best_T   = T;
+                    best_cnt = cnt;
+                    best_dm  = sqrtf(sdd / (float)cnt);
                 }
             }
         }
 
-        if (have) {
-            float    rr[APP_ALC_RAMP_BUF_MAX];
-            float    dd[APP_ALC_RAMP_BUF_MAX];
-            uint32_t rc = 0u;
-            uint32_t j;
-
-            for (j = first + 1u; j < n; j++) {
-                int32_t m;
-                float   drv;
-
-                if (!s_ramp.fwd_ok[j] || !s_ramp.fwd_ok[j - 1u]) {
-                    continue;
-                }
-                m = (int32_t)align + (int32_t)(j - first);
-                if (m < 1 || (uint32_t)m >= ramp_n) {
-                    continue;
-                }
-                drv = s_ramp.a_drive[m] - s_ramp.a_drive[m - 1u];
-                if (!(drv > 1e-4f)) {
-                    continue;
-                }
-                rr[rc] = (s_ramp.a_fwd[j] - s_ramp.a_fwd[j - 1u]) / drv;
-                dd[rc] = drv;
-                rc++;
-            }
-
-            /* Longest run whose ratios stay within a fractional band: the linear
-             * front of the transfer, excluding the rounded onset and any
-             * saturating shoulder. */
-            {
-                uint32_t best_a    = 0u;
-                float    best_mean = 0.0f;
-
-                for (j = 0u; j < rc; j++) {
-                    float    lo = rr[j], hi = rr[j], sum = 0.0f;
-                    uint32_t b;
-
-                    for (b = j; b < rc; b++) {
-                        float mean;
-
-                        if (rr[b] < lo) { lo = rr[b]; }
-                        if (rr[b] > hi) { hi = rr[b]; }
-                        sum += rr[b];
-                        mean = sum / (float)(b - j + 1u);
-                        if (mean <= 0.0f ||
-                            (hi - lo) > APP_ALC_RAMP_RATIO_TOL * mean) {
-                            break;
-                        }
-                        if ((b - j + 1u) > run_len) {
-                            run_len   = b - j + 1u;
-                            best_a    = j;
-                            best_mean = mean;
-                        }
-                    }
-                }
-                if (run_len >= APP_ALC_RAMP_MIN_SAMPLES) {
-                    float dsum = 0.0f;
-
-                    for (i = 0u; i < run_len; i++) {
-                        dsum += dd[best_a + i];
-                    }
-                    s_f    = best_mean;
-                    s_d    = dsum / (float)run_len;
-                    k_ramp = s_f * s_f;
-                }
-            }
+        if (best_cnt != 0u) {
+            lag     = best_lag;
+            floor   = first - lag;
+            k_ramp  = best_T * best_T;
+            s_f     = best_T;
+            s_d     = best_dm;
+            run_len = best_cnt;
         }
     }
 
@@ -813,7 +765,8 @@ static void alc_ramp_probe_finalize(void) {
     s_ramp_info.s_f    = s_f;
     s_ramp_info.ripple = ripple;
     s_ramp_info.env_ok = env_ok;
-    s_ramp_info.align  = align;
+    s_ramp_info.tau    = lag;
+    s_ramp_info.floor  = floor;
     s_ramp_info.run    = run_len;
     valid = (k_ramp > 0.0f) && env_ok;
     if (valid && s_band_state.band_index < APP_ALC_BAND_COUNT &&
@@ -858,6 +811,8 @@ void App_Alc_Init(void) {
     s_measure.gain_avg      = 1.0f;
     s_tx_ramp.tx_ramp        = 1.0f;
     s_tx_ramp.tx_ramp_active = false;
+    s_tx_ramp.armed          = false;
+    s_tx_ramp.pos            = 0u;
     s_tx_ramp.steps          = APP_ALC_TX_RAMP_STEPS_LONG;
     s_bypass                 = false;
     s_tx_const_env           = false;
@@ -927,6 +882,7 @@ void App_Alc_SetPowerLimit(float txpwr_w) {
         s_measure.ref_avg_w      = 0.0f;
         s_tx_ramp.tx_ramp        = 1.0f;
         s_tx_ramp.tx_ramp_active = false;
+        s_tx_ramp.armed          = false;
         Drv_Fpga_SetTxGainQ15(0);
         Bsp_Irq_Restore(irq);
         return;
@@ -1014,6 +970,7 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
         s_measure.ref_avg_w      = 0.0f;
         s_tx_ramp.tx_ramp        = 1.0f;
         s_tx_ramp.tx_ramp_active = false;
+        s_tx_ramp.armed          = false;
         s_layers.active_layer    = APP_ALC_LAYER_NONE;
         s_layers.gain_q15        = 0u;
         Drv_Fpga_SetTxGainQ15(0);
@@ -1025,11 +982,20 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
     s_measure.fwd_peak_w = fwd_peak_w;
     s_measure.ref_avg_w = ref_avg_w;
 
+    /* Soft-start ramp: a raised cosine, 0 -> 1 over `steps`. Its derivative is a
+     * smooth bell (zero at both ends), which the probe's alignment can lock onto,
+     * and it keeps the amplitude transition free of step splatter. */
     if (s_tx_ramp.tx_ramp_active) {
-        s_tx_ramp.tx_ramp += 1.0f / (float)s_tx_ramp.steps;
-        if (s_tx_ramp.tx_ramp >= 1.0f) {
+        if (s_tx_ramp.pos < s_tx_ramp.steps) {
+            s_tx_ramp.pos++;
+        }
+        if (s_tx_ramp.pos >= s_tx_ramp.steps) {
             s_tx_ramp.tx_ramp        = 1.0f;
             s_tx_ramp.tx_ramp_active = false;
+        } else {
+            float x = (float)s_tx_ramp.pos / (float)s_tx_ramp.steps;
+
+            s_tx_ramp.tx_ramp = 0.5f * (1.0f - cosf(3.14159265f * x));
         }
     }
 
@@ -1175,11 +1141,17 @@ void App_Alc_NotifyTxStart(void) {
      * the first block and a CW/FM key-down starts at the configured level instead
      * of unity. Only the per-transmission transients are reset. The ramp is long
      * on a cold start (K untrusted) and on steady non-CW; a trusted CW
-     * transmission keeps it short so its first element is not attenuated. */
+     * transmission keeps it short so its first element is not attenuated.
+     *
+     * The ramp does not start here: the output is silent for the switch settle,
+     * so it is armed by the first block that actually carries drive (see
+     * App_Alc_GetOutputScale), keeping the 0 -> 1 ramp aligned with the signal. */
     s_tx_ramp.steps          = (s_k.k_valid && cw) ? APP_ALC_TX_RAMP_STEPS_SHORT
                                                    : APP_ALC_TX_RAMP_STEPS_LONG;
     s_tx_ramp.tx_ramp        = 0.0f;
-    s_tx_ramp.tx_ramp_active = true;
+    s_tx_ramp.tx_ramp_active = false;
+    s_tx_ramp.armed          = false;
+    s_tx_ramp.pos            = 0u;
     s_measure.iq_pow_pk      = 0.0f;
     s_k.k_settle             = APP_ALC_K_SETTLE_BLOCKS;
     s_tx_const_env           = const_env;
@@ -1209,6 +1181,7 @@ void App_Alc_NotifyTxStop(void) {
     alc_k_ratio_track();
     s_tx_ramp.tx_ramp        = 1.0f;
     s_tx_ramp.tx_ramp_active = false;
+    s_tx_ramp.armed          = false;
     Bsp_Irq_Restore(irq);
 }
 
@@ -1407,6 +1380,15 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
     dt             = count_f / (float)BOARD_AUDIO_SAMPLE_RATE_HZ;
     s_measure.iq_pow_pk = iq_pow_pk;
 
+    /* Arm the soft-start ramp on the first block that carries drive. It is not
+     * started at TX entry any more: the settle window publishes zeros, and the
+     * ramp must line up with the signal, not run before it. */
+    if (!s_tx_ramp.armed && iq_pow_pk > 0.0f) {
+        s_tx_ramp.armed          = true;
+        s_tx_ramp.tx_ramp_active = true;
+        s_tx_ramp.pos            = 0u;
+    }
+
     alpha = 1.0f - expf(-dt / BOARD_TX_AVG_TAU_S);
     s_measure.iq_pow_avg += alpha * (iq_pow_avg_blk - s_measure.iq_pow_avg);
 
@@ -1570,7 +1552,8 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
     out->ramp_ripple    = s_ramp_info.ripple;
     out->ramp_env_ok    = s_ramp_info.env_ok;
     out->ramp_probed    = !s_bypass && !s_tune.active;
-    out->ramp_align     = s_ramp_info.align;
+    out->ramp_tau       = s_ramp_info.tau;
+    out->ramp_floor     = s_ramp_info.floor;
     out->ramp_run       = s_ramp_info.run;
     out->fast_attacks   = s_counters.fast_attacks;
     out->swr_attacks    = s_counters.swr_attacks;

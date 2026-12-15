@@ -8,7 +8,6 @@
 #include "app_alc.h"
 #include "app_event.h"
 #include "app_ptt.h"
-#include "app_fpga.h"
 #include "app_mic_pre.h"
 #include "app_protect.h"
 #include "app_radio_rfpath.h"
@@ -56,10 +55,6 @@
  * loop; tune on hardware. */
 #define APP_RADIO_TX_HOST_IN_GAIN 0x00u
 
-/* Time to let the LPF relay sequence and the analog TX path settle after a band
- * change. Used for the FPGA TX mute and for delaying CW generation start. */
-#define APP_RADIO_TX_RELAY_SETTLE_MS 120u
-
 /* Host DEMOD stream level normalizer: a slow gain from the spectrum noise
  * estimate so the band noise sits near APP_RADIO_STREAM_NOISE_DBFS, leaving
  * int16 headroom for strong signals. Tune the target and the slew on hardware. */
@@ -74,6 +69,12 @@ static AppRadioMode      s_radio_mode = APP_RADIO_MODE_OFF;
 
 /* TX path settle window, opened at TX entry only when the LPF band changes. */
 static uint32_t s_tx_settle_until_ms;
+
+/* Output silence window: while it is in the future App_Radio_TxPublish sends
+ * zeros instead of the modulator output, so the spectrum, the ALC statistics and
+ * the FPGA all see silence during the switch/relay settle. Kept separate from
+ * s_tx_settle_until_ms, which drives the CW keyer guard. */
+static volatile uint32_t s_tx_mute_until_ms;
 
 static volatile uint32_t s_aic_samples;
 
@@ -125,6 +126,10 @@ static int32_t  s_tx_pub_i[DRV_CODEC_BLOCK_FRAMES];
 static int32_t  s_tx_pub_q[DRV_CODEC_BLOCK_FRAMES];
 static float    s_tx_pub_f_i[DRV_CODEC_BLOCK_FRAMES];
 static float    s_tx_pub_f_q[DRV_CODEC_BLOCK_FRAMES];
+/* All-zero I/Q published during the settle window (never written, so it stays
+ * zero). Read-only; the spectrum and the ALC take these instead of the signal. */
+static const float s_tx_mute_i[DRV_CODEC_BLOCK_FRAMES];
+static const float s_tx_mute_q[DRV_CODEC_BLOCK_FRAMES];
 /* Samples rejected by the TX staging ring since the last housekeeping log.
  * Accumulated atomically; never logged from the ISR. */
 static volatile uint32_t s_tx_rejected;
@@ -390,29 +395,40 @@ static bool radio_play_fetch(float *out48) {
 }
 
 /*
- * Publish one modulator output block. Called from the I2S DMA ISR by the future
- * TX modulator. Every float sample goes to the spectrum first (the spectrum
- * shows the generated TX signal, not only the part the driver accepted), then
- * the block is converted to Q1.31 and copied into the FPGA staging ring in
- * chunks. A short acceptance is counted and logged later from housekeeping; no
- * log, block or divide happens here.
+ * Publish one modulator output block. Called from the I2S DMA ISR. Every float
+ * sample goes to the spectrum first (the spectrum shows what reaches the output,
+ * not only the part the driver accepted), then the block is converted to Q1.31
+ * and copied into the FPGA staging ring in chunks. A short acceptance is counted
+ * and logged later from housekeeping; no log, block or divide happens here.
+ *
+ * While the switch/relay settle window is open the zeros buffer is published
+ * instead of the signal: the spectrum, the ALC statistics and the FPGA then all
+ * see silence, and the soft-start ramp does not start before the signal does.
  */
 void App_Radio_TxPublish(const float *i, const float *q, uint32_t count) {
-    uint32_t offset;
-    uint32_t accepted;
-    float    out_scale;
+    const float *src_i  = i;
+    const float *src_q  = q;
+    uint32_t     offset;
+    uint32_t     accepted;
+    float        out_scale;
 
     if (i == NULL || q == NULL || count == 0u) {
         return;
     }
 
-    Sdr_Spectrum_AppendTx(i, q, count);
+    if (s_radio_mode == APP_RADIO_MODE_TX &&
+        s_tx_mute_until_ms > Bsp_Time_GetMs()) {
+        src_i = s_tx_mute_i;
+        src_q = s_tx_mute_q;
+    }
+
+    Sdr_Spectrum_AppendTx(src_i, src_q, count);
 
     /* The spectrum stays pre-regulation; only the output stage is scaled. The
      * ALC also consumes this block's IQ statistics for its feed-forward path.
      * App_Alc_GetOutputScale() applies k_mod and the per-band level offset once,
      * at the float -> Q1.31 FPGA boundary. */
-    out_scale = App_Alc_GetOutputScale(i, q, count) * Q31_SCALE;
+    out_scale = App_Alc_GetOutputScale(src_i, src_q, count) * Q31_SCALE;
 
     accepted = 0u;
     for (offset = 0u; offset < count; offset += DRV_CODEC_BLOCK_FRAMES) {
@@ -423,9 +439,9 @@ void App_Radio_TxPublish(const float *i, const float *q, uint32_t count) {
         }
         for (uint32_t k = 0; k < n; ++k) {
             s_tx_pub_i[k] =
-                (int32_t)(i[offset + k] * out_scale);
+                (int32_t)(src_i[offset + k] * out_scale);
             s_tx_pub_q[k] =
-                (int32_t)(q[offset + k] * out_scale);
+                (int32_t)(src_q[offset + k] * out_scale);
         }
         /* A full ring rejects the rest of the block; the loop still converts
          * every chunk so the spectrum always sees the complete TX signal. */
@@ -1148,15 +1164,17 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
         }
         App_MicPre_Reset();
         App_Radio_ApplyAudioForTx();
-        /* Apply the TX frequency (inactive VFO when split). If the LPF band
-         * changes, mute the FPGA before the relay sequence starts and open the
-         * settle window CW uses to delay its first element. */
+        /* Apply the TX frequency (inactive VFO when split). The output always
+         * starts muted for the switch settle; a band change additionally opens
+         * the longer relay window, and the CW guard uses the same value to delay
+         * its first element. */
         {
             uint32_t tx_freq = App_RadioState_GetTxFreq();
             bool     relay   = App_RadioRfPath_LpfWillChange(tx_freq);
 
+            App_Radio_TxMuteMs(APP_TX_SWITCH_SETTLE_MS);
             if (relay) {
-                App_Fpga_TxMute(APP_RADIO_TX_RELAY_SETTLE_MS);
+                App_Radio_TxMuteMs(APP_RADIO_TX_RELAY_SETTLE_MS);
             }
             s_tx_settle_until_ms = Bsp_Time_GetMs() +
                                    (relay ? APP_RADIO_TX_RELAY_SETTLE_MS : 0u);
@@ -1223,6 +1241,16 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
 
 AppRadioMode App_Radio_GetRadioMode(void) {
     return s_radio_mode;
+}
+
+void App_Radio_TxMuteMs(uint32_t ms) {
+    uint32_t key   = Bsp_Irq_SaveLow();
+    uint32_t until = Bsp_Time_GetMs() + ms;
+
+    if (until > s_tx_mute_until_ms) {
+        s_tx_mute_until_ms = until;
+    }
+    Bsp_Irq_RestoreLow(key);
 }
 
 uint32_t App_Radio_TxSettleRemainingFrames(void) {

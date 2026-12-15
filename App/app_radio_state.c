@@ -236,7 +236,7 @@ static void apply_branch_freq(uint32_t old_freq, uint32_t new_freq,
         return;
     }
     if (tx_active && App_RadioRfPath_LpfWillChange(new_freq)) {
-        App_Fpga_TxMute(120u);
+        App_Radio_TxMuteMs(APP_RADIO_TX_RELAY_SETTLE_MS);
     }
     App_RadioRfPath_SetFreq(new_freq);
     App_Alc_NotifyFrequency(new_freq);

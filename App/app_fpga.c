@@ -48,10 +48,6 @@ void App_Fpga_SetTxFrequency(uint32_t freq_hz) {
     Drv_Fpga_SetTxFrequency(freq_hz);
 }
 
-void App_Fpga_TxMute(uint32_t ms) {
-    Drv_Fpga_TxMute(ms);
-}
-
 void App_Fpga_SetSampleRate(uint8_t fftdec) {
     Drv_Fpga_SetSampleRate(fftdec);
 }

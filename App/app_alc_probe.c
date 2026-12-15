@@ -88,9 +88,10 @@ static void alcprobe_rxtx(const AppEventRxTxEvent *evt, void *user) {
                  (unsigned)(App_RadioState_GetTxFreq() / 1000u),
                  (unsigned)a.ramp_steps);
     } else {
-        LOG_INFO("stop %s kramp=%.2f sd=%.3f sf=%.3f al=%u rn=%u rip=%.2f env=%u kest=%.2f gs=%.2f fwd=%.2fW",
+        LOG_INFO("stop %s kramp=%.2f sd=%.3f sf=%.3f tau=%u fl=%u rn=%u rip=%.2f env=%u kest=%.2f gs=%.2f fwd=%.2fW",
                  alcprobe_mode_name(md), (double)a.k_ramp, (double)a.ramp_s_d,
-                 (double)a.ramp_s_f, (unsigned)a.ramp_align, (unsigned)a.ramp_run,
+                 (double)a.ramp_s_f, (unsigned)a.ramp_tau, (unsigned)a.ramp_floor,
+                 (unsigned)a.ramp_run,
                  (double)a.ramp_ripple,
                  (unsigned)a.ramp_env_ok, (double)a.k_est, (double)a.g_slow,
                  (double)a.fwd_avg_w);

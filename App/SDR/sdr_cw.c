@@ -58,6 +58,23 @@ _Static_assert(SDR_CW_EVENT_DELAY_FRAMES <= DRV_CODEC_BLOCK_FRAMES - 1u,
 
 #define SDR_CW_ENV_INF  UINT32_MAX
 
+/* Delay of the RF carrier envelope: the RX/TX switch settle window publishes
+ * zeros (app_radio), so the envelope that drives RF is delayed by the same
+ * window to keep the first element whole; the sidetone is not delayed. One
+ * extra slot covers the keyer-writes-then-modulator-reads order: the newest
+ * block lands where the oldest was, so N slots hold N-1 blocks of history. */
+#define SDR_CW_TX_RING_FRAMES \
+    ((uint32_t)BOARD_AUDIO_SAMPLE_RATE_HZ * APP_TX_SWITCH_SETTLE_MS / 1000u)
+#define SDR_CW_TX_RING_BLOCKS \
+    ((SDR_CW_TX_RING_FRAMES + DRV_CODEC_BLOCK_FRAMES - 1u) / DRV_CODEC_BLOCK_FRAMES \
+     + 1u)
+/* The envelope is stored as unsigned fraction; this is the full-scale value. */
+#define SDR_CW_ENV_SCALE 65535.0f
+
+_Static_assert(APP_TX_SWITCH_SETTLE_MS > 0u, "settle window must be non-zero");
+_Static_assert(SDR_CW_TX_RING_BLOCKS >= 2u,
+               "envelope delay needs at least one block of history");
+
 /* dot = 1200/WPM ms = 57600/WPM frames at 48 kHz (20 WPM -> 2880). */
 #define SDR_CW_DOT_FRAMES_1WPM \
     ((uint32_t)BOARD_AUDIO_SAMPLE_RATE_HZ * 12u / 10u)
@@ -176,6 +193,12 @@ static float s_ramp[SDR_CW_EDGE_RAMP_LEN];
 static float s_env_block[DRV_CODEC_BLOCK_FRAMES];
 
 static float s_sidetone[DRV_CODEC_BLOCK_FRAMES];
+
+/* Delayed copy of s_env_block for the RF carrier: Sdr_CW_Mod reads the oldest
+ * slot, so the envelope reaches the antenna after the switch settle. The
+ * sidetone keeps reading s_env_block undelayed. */
+static uint16_t s_env_tx_ring[SDR_CW_TX_RING_BLOCKS][DRV_CODEC_BLOCK_FRAMES];
+static uint32_t s_env_tx_wr;
 
 /* Paddle debounce: wait in CPU cycles (set in Sdr_CW_Init) and whether the
  * 3 kHz key tick is driving it (else the per-block update is the fallback). */
@@ -813,6 +836,19 @@ static void gen_sidetone(void) {
     }
 }
 
+/* Push the current envelope block into the RF delay ring. While CW is not
+ * selected the slot is filled with zeros so the ring keeps a coherent,
+ * pre-TX-silent history across mode switches. */
+static void cw_env_tx_ring_push(void) {
+    uint16_t *dst = s_env_tx_ring[s_env_tx_wr];
+    bool      on  = cw_mode_selected();
+
+    for (uint32_t k = 0u; k < DRV_CODEC_BLOCK_FRAMES; ++k) {
+        dst[k] = on ? (uint16_t)(s_env_block[k] * SDR_CW_ENV_SCALE + 0.5f) : 0u;
+    }
+    s_env_tx_wr = (s_env_tx_wr + 1u) % SDR_CW_TX_RING_BLOCKS;
+}
+
 
 /* ------------------------------------------------------------------------- */
 /* Events                                                                    */
@@ -1307,6 +1343,10 @@ float * Sdr_CW_KeyerUpdate(void)
         host_mode = false;
     }
 
+    /* Feed the RF delay ring every block, in and out of CW, so its history
+     * stays coherent when TX starts. */
+    cw_env_tx_ring_push();
+
     /* TX request to the PTT arbiter: held while an element is in progress or a
      * paddle is down, extended by the qsk tail after it ends. Training never
      * keys TX. The latch on a refused/forced RX lives in App_Ptt. */
@@ -1457,14 +1497,18 @@ void Sdr_CW_Mod(const float *audio, Sdr_IQ_Data *data) {
     apply_pending();
 
     /* The raised-cosine envelope is produced once per codec block by
-     * Sdr_CW_KeyerUpdate (so sidetone and training share it); here it just
-     * drives the zero-IF carrier: real part is the envelope, Q stays 0. */
-    uint32_t n = data->size;
+     * Sdr_CW_KeyerUpdate (so sidetone and training share it). Here the delayed
+     * ring copy drives the zero-IF carrier so the first element is not cut by
+     * the switch settle window; the sidetone uses the undelayed envelope. Real
+     * part is the envelope, Q stays 0. */
+    uint32_t        n   = data->size;
+    const uint16_t *env = s_env_tx_ring[s_env_tx_wr];
+
     if (n > DRV_CODEC_BLOCK_FRAMES) {
         n = DRV_CODEC_BLOCK_FRAMES;
     }
     for (uint32_t k = 0; k < n; ++k) {
-        data->i[k] = s_env_block[k];
+        data->i[k] = (float)env[k] / SDR_CW_ENV_SCALE;
         data->q[k] = 0.0f;
     }
 }

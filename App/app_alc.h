@@ -83,7 +83,8 @@ typedef struct {
     float    ramp_ripple;
     bool     ramp_env_ok;
     bool     ramp_probed;
-    uint32_t ramp_align;
+    uint32_t ramp_tau;
+    uint32_t ramp_floor;
     uint32_t ramp_run;
     uint32_t fast_attacks;
     uint32_t swr_attacks;
