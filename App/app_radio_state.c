@@ -92,6 +92,9 @@ static float s_left_scale[2];
 static float s_right_scale;
 
 static float monitor_k_from_level(uint8_t level) {
+    if (level == 0) {
+        return 0;
+    }
     float db = ((float)level - 30.0f) * 0.5f;
     return Sdr_Db2Lin(db);
 }
