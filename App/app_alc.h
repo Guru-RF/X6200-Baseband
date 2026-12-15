@@ -32,6 +32,13 @@
 /* Number of per-band TX calibration slots. */
 #define APP_ALC_BAND_COUNT 11u
 
+/* Compile-time switch for the ALC/TX diagnostic logging probe. Off in normal
+ * builds; enable it (and rebuild) to capture the ramp-probe internals when
+ * investigating a power-delivery problem. See app_alc_probe.c. */
+#ifndef APP_ALC_PROBE
+#define APP_ALC_PROBE 0
+#endif
+
 /* Layer that produced the last total gain, for `AppAlcSnapshot.active_layer`. */
 #define APP_ALC_LAYER_NONE       0u
 #define APP_ALC_LAYER_SLOW       1u
@@ -64,9 +71,19 @@ typedef struct {
     bool     k_valid;
     float    p_pred;
     float    tx_ramp;
+    uint32_t ramp_steps;
     float    k_ramp;
     bool     ramp_active;
     bool     ramp_const_env;
+    /* Diagnostic: last ramp-probe finalize internals, consumed by the logging
+     * probe behind APP_ALC_PROBE. */
+    float    ramp_s_d;
+    float    ramp_s_f;
+    float    ramp_ripple;
+    bool     ramp_env_ok;
+    bool     ramp_probed;
+    uint32_t ramp_align;
+    uint32_t ramp_run;
     uint32_t fast_attacks;
     uint32_t swr_attacks;
     uint8_t  active_layer;

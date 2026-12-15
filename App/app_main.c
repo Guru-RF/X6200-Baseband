@@ -3,6 +3,7 @@
 #include <errno.h>
 
 #include "app_alc.h"
+#include "app_alc_probe.h"
 #include "app_event.h"
 #include "app_fpga.h"
 #include "app_hostcmd.h"
@@ -141,6 +142,7 @@ static void app_init(void) {
     App_Console_Init();
 #endif
     App_Housekeeping_Init();
+    App_AlcProbe_Init();
 }
 
 void App_Main(void) {

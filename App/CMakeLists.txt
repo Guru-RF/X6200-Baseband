@@ -14,6 +14,7 @@ add_library(App STATIC
     app_main.c
     app_event.c
     app_alc.c
+    app_alc_probe.c
     app_housekeeping.c
     app_protect.c
     app_ptt.c
@@ -62,5 +63,10 @@ target_link_libraries(App PUBLIC
     Platform
     Tflm
 )
+
+option(APP_ALC_PROBE "Enable the ALC/TX diagnostic logging probe" OFF)
+if(APP_ALC_PROBE)
+    target_compile_definitions(App PRIVATE APP_ALC_PROBE=1)
+endif()
 
 add_subdirectory(SDR)
