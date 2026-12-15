@@ -73,6 +73,7 @@ typedef struct {
     float    tx_ramp;
     uint32_t ramp_steps;
     float    k_ramp;
+    float    k_ramp_ratio;
     bool     ramp_active;
     bool     ramp_const_env;
     /* Diagnostic: last ramp-probe finalize internals, consumed by the logging

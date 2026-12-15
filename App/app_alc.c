@@ -57,6 +57,14 @@
  * blocks are already safe instead of open-loop. */
 #define APP_ALC_K_SEED_RATIO 1.5f
 #define APP_ALC_K_SEED (BOARD_TX_MAX_POWER_W * APP_ALC_K_SEED_RATIO)
+/* The ramp probe underestimates the operating-point transfer (the drive ramp
+ * reaches only a lowered plateau and the detector lags it). One learned ratio
+ * corrects the ramp anchor: it opens at APP_ALC_K_RATIO_INIT on a cold unit and
+ * is refined once both estimates exist, so the anchor tracks each unit's measured
+ * transfer instead of assuming one bias fits all. Held across bands, never below
+ * unity (the probe is expected to read low). */
+#define APP_ALC_K_RATIO_INIT 2.0f
+#define APP_ALC_K_RATIO_ALPHA 0.25f
 
 /* The avg-window estimate may lead the slow drift, but no further than this
  * factor (3 dB, power) from the ramp estimate for the band. */
@@ -222,6 +230,7 @@ typedef struct {
     volatile bool  k_valid;
     volatile bool  k_ref_valid;
     uint32_t       k_settle;
+    volatile float k_ratio;
     AlcKWindow     win;
 } AlcKState;
 
@@ -428,19 +437,48 @@ static void alc_band_k_recall(uint8_t band) {
     s_k.k_ref_valid = false;
 }
 
+/* The band's ramp estimate corrected by the learned bias ratio; 0 when the band
+ * has no ramp estimate yet. */
+static float alc_k_ramp_anchor(uint8_t band) {
+    if (band < APP_ALC_BAND_COUNT && s_band_k[band].k_ramp_valid &&
+        s_band_k[band].k_ramp > 0.0f) {
+        return s_band_k[band].k_ramp * s_k.k_ratio;
+    }
+    return 0.0f;
+}
+
 /* Linear-transfer reference used by the K weight. Until the first measured
- * block it falls back to the band's ramp estimate, then to the seed. */
+ * block it falls back to the band's corrected ramp estimate, then to the seed. */
 static float alc_k_ref_get(void) {
-    uint8_t band = s_band_state.band_index;
+    float anchor = alc_k_ramp_anchor(s_band_state.band_index);
 
     if (s_k.k_ref_valid) {
         return s_k.k_ref;
     }
-    if (band < APP_ALC_BAND_COUNT && s_band_k[band].k_ramp_valid &&
-        s_band_k[band].k_ramp > 0.0f) {
-        return s_band_k[band].k_ramp;
+    if (anchor > 0.0f) {
+        return anchor;
     }
     return APP_ALC_K_SEED;
+}
+
+/* Fold the measured transfer into the ramp-anchor ratio once both estimates are
+ * available; the ratio never drops below unity (the ramp underestimates). */
+static void alc_k_ratio_track(void) {
+    uint8_t band = s_band_state.band_index;
+
+    if (s_k.k_valid && s_k.k_est > 0.0f &&
+        band < APP_ALC_BAND_COUNT && s_band_k[band].k_ramp_valid &&
+        s_band_k[band].k_ramp > 0.0f) {
+        float r = s_k.k_est / s_band_k[band].k_ramp;
+
+        if (r < 1.0f) {
+            r = 1.0f;
+        }
+        s_k.k_ratio += APP_ALC_K_RATIO_ALPHA * (r - s_k.k_ratio);
+        if (s_k.k_ratio < 1.0f) {
+            s_k.k_ratio = 1.0f;
+        }
+    }
 }
 
 static void alc_k_ref_track(float k_inst) {
@@ -460,25 +498,27 @@ static void alc_k_ref_track(float k_inst) {
 }
 
 /* Slow feed-forward gain target: sqrt(MAX/K) with K the avg estimate bounded
- * ±APP_ALC_K_DRIFT_RATIO (3 dB) around the band's ramp estimate, clamped to
- * [APP_ALC_G_SLOW_MIN, 1]. */
+ * ±APP_ALC_K_DRIFT_RATIO (3 dB) around the band's corrected ramp estimate,
+ * clamped to [APP_ALC_G_SLOW_MIN, 1]. */
 static float alc_g_slow_target(float k_mod) {
-    uint8_t band   = s_band_state.band_index;
-    float   k_used = s_k.k_est;
-    float   g;
+    float k_used = s_k.k_est;
+    float g;
 
     if (k_mod <= 0.0f || !(k_used > 0.0f)) {
         return 1.0f;
     }
-    if (band < APP_ALC_BAND_COUNT && s_band_k[band].k_ramp_valid &&
-        s_band_k[band].k_ramp > 0.0f) {
-        float k_lo = s_band_k[band].k_ramp / APP_ALC_K_DRIFT_RATIO;
-        float k_hi = s_band_k[band].k_ramp * APP_ALC_K_DRIFT_RATIO;
+    {
+        float anchor = alc_k_ramp_anchor(s_band_state.band_index);
 
-        if (k_used < k_lo) {
-            k_used = k_lo;
-        } else if (k_used > k_hi) {
-            k_used = k_hi;
+        if (anchor > 0.0f) {
+            float k_lo = anchor / APP_ALC_K_DRIFT_RATIO;
+            float k_hi = anchor * APP_ALC_K_DRIFT_RATIO;
+
+            if (k_used < k_lo) {
+                k_used = k_lo;
+            } else if (k_used > k_hi) {
+                k_used = k_hi;
+            }
         }
     }
     g = sqrtf(BOARD_TX_MAX_POWER_W / k_used);
@@ -801,6 +841,7 @@ void App_Alc_Init(void) {
     s_k.k_valid             = false;
     s_k.k_ref_valid         = false;
     s_k.k_settle            = 0u;
+    s_k.k_ratio             = APP_ALC_K_RATIO_INIT;
     alc_k_window_reset();
     for (uint32_t idx = 0u; idx < APP_ALC_K_DELAY_BLOCKS; idx++) {
         s_delay.pow[idx] = 0.0f;
@@ -1165,6 +1206,7 @@ void App_Alc_NotifyTxStop(void) {
     if (s_ramp.active) {
         alc_ramp_probe_finalize();
     }
+    alc_k_ratio_track();
     s_tx_ramp.tx_ramp        = 1.0f;
     s_tx_ramp.tx_ramp_active = false;
     Bsp_Irq_Restore(irq);
@@ -1520,6 +1562,7 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
     out->k_ramp         = (s_band_state.band_index < APP_ALC_BAND_COUNT)
                               ? s_band_k[s_band_state.band_index].k_ramp
                               : 0.0f;
+    out->k_ramp_ratio   = s_k.k_ratio;
     out->ramp_active    = s_ramp.active;
     out->ramp_const_env = s_ramp.const_env;
     out->ramp_s_d       = s_ramp_info.s_d;

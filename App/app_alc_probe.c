@@ -55,13 +55,13 @@ static void alcprobe_task(void) {
     App_TxMonitor_GetSnapshot(&m);
     App_Protect_GetSnapshot(&prot);
 
-    LOG_INFO("p %s set=%.1fW lvl=%.1f vin=%.1fV bat=%.1fV gs=%.2f gf=%.2f ly=%u k=%.2f kv=%u ram=%u/%u",
+    LOG_INFO("p %s set=%.1fW lvl=%.1f vin=%.1fV bat=%.1fV gs=%.2f gf=%.2f ly=%u k=%.2f kv=%u kr=%.2f ram=%u/%u",
              alcprobe_mode_name(md), (double)(a.limit_mw / 1000.0f),
              (double)App_Alc_AdjustLevelDb(0.0f),
              (double)(prot.vext_mv / 1000.0f),
              (double)(prot.gauge.batt_mv / 1000.0f), (double)a.g_slow,
              (double)a.g_fast, (unsigned)a.active_layer, (double)a.k_mod,
-             (unsigned)a.k_valid, (unsigned)a.ramp_active,
+             (unsigned)a.k_valid, (double)a.k_ramp_ratio, (unsigned)a.ramp_active,
              (unsigned)a.ramp_const_env);
     LOG_INFO("q %s kest=%.2f kramp=%.2f win=%u iq=%.3f fwd=%.2fW pk=%.2fW pep=%.2fW",
              alcprobe_mode_name(md), (double)a.k_est, (double)a.k_ramp,
