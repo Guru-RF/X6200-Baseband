@@ -26,14 +26,13 @@
  * 48 kHz. Initial value equals the base RX offset; tune it by measurement on
  * the device. */
 #define SDR_SPECTRUM_TX_DB_OFFSET (-50.0f)
-/* Calibration offsets that map the spectrum noise estimate (dB, 10*log10 of the
- * in-band power) into the demodulated-audio (peak, 20log) domain, indexed by
- * modulation group. Measured on the device in silence; scatter ~±2 dB and
- * ~1.5 dB drift across the narrow CW filter width. The AGC and the squelch
- * share this estimate (see Sdr_Spectrum_Get_Demod_Noise_Est_Db). */
-#define SDR_SPECTRUM_NOISE_SPEC_OFFSET_CW  (-54.0f)
-#define SDR_SPECTRUM_NOISE_SPEC_OFFSET_SSB (-44.0f)
-#define SDR_SPECTRUM_NOISE_SPEC_OFFSET_AM  (-52.0f)
+/* Per-modulation-group offsets mapping the in-band noise power (dB) onto the
+ * demodulated-audio RMS domain, fit on hardware in silence. The AGC and the
+ * squelch share this estimate (see Sdr_Spectrum_Get_Demod_Noise_Est_Db). */
+#define SDR_SPECTRUM_NOISE_SPEC_OFFSET_CW  (-46.0f)
+#define SDR_SPECTRUM_NOISE_SPEC_OFFSET_SSB (-47.0f)
+#define SDR_SPECTRUM_NOISE_SPEC_OFFSET_AM  (-58.0f)
+#define SDR_SPECTRUM_NOISE_SPEC_OFFSET_SAM  (-53.0f)
 /* Per-NFFT level corrections, dB, added to each consumer's level so that a tone
  * or a noise floor does not move when the FFT size changes: the per-bin power
  * of a tone grows with the coherent window sum and that of noise with the
@@ -165,8 +164,9 @@ static float noise_spec_offset(SdrModulation modulation) {
     case SDR_MOD_USB_D:
         return SDR_SPECTRUM_NOISE_SPEC_OFFSET_SSB;
     case SDR_MOD_AM:
-    case SDR_MOD_SAM:
         return SDR_SPECTRUM_NOISE_SPEC_OFFSET_AM;
+    case SDR_MOD_SAM:
+        return SDR_SPECTRUM_NOISE_SPEC_OFFSET_SAM;
     default:
         return SDR_SPECTRUM_NOISE_SPEC_OFFSET_SSB;
     }

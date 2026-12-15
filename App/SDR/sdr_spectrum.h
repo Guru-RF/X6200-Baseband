@@ -96,7 +96,7 @@ float Sdr_Spectrum_Get_Noise_Db(void);
 float Sdr_Spectrum_Get_Noise_Lin(void);
 bool Sdr_Spectrum_Is_Noise_Valid(void);
 
-/* Noise estimate mapped into the demodulated-audio (peak, 20log) domain for the
+/* Noise estimate mapped into the demodulated-audio RMS domain for the
  * active modulation: Get_Noise_Db() plus the per-group calibration offset. The
  * AGC and the squelch demods consume this single source; the spectrum maps its
  * own modulation onto a group, so no modulation is passed in. Read from the I2S

@@ -326,7 +326,7 @@ float Sdr_AM_GetCarrierLevel(void) {
 }
 
 float Sdr_AM_GetSignalMetric(void) {
-    return s_signal_metric;
+    return s_signal_metric - 8.0f;
 }
 
 void Sdr_AM_Mod(const float *audio, Sdr_IQ_Data *data) {

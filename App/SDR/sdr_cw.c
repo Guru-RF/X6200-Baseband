@@ -1408,24 +1408,19 @@ void Sdr_CW_Demod(const Sdr_IQ_Data *data, float *audio)
 
     float power;
     arm_power_f32(audio, data->size, &power);
-    cw_level_update(power / (float)data->size);
+    float rms = power / (float)data->size;
+    cw_level_update(rms);
 
     if (s_peak_cfg.on) {
         arm_biquad_cascade_df1_f32(&s_peak, audio, audio, data->size);
+        /* Update rms for squelch metric */
+        arm_power_f32(audio, data->size, &power);
+        rms = power / (float)data->size;
     }
 
-    /* Squelch metric: tone peak of the band-limited audio vs the noise floor.
-     * Taken after the IIR and CW peak so a signal anywhere in the wide FIR
-     * passband does not open the squelch. */
-    float peak = 0.0f;
-    for (uint32_t n = 0; n < data->size; ++n) {
-        float mag = fabsf(audio[n]);
-        if (mag > peak) {
-            peak = mag;
-        }
-    }
+    /* Squelch metric */
     if (Sdr_Spectrum_Is_Noise_Valid()) {
-        s_signal_metric = Sdr_Lin2Db(peak) - Sdr_Spectrum_Get_Demod_Noise_Est_Db();
+        s_signal_metric = Sdr_Pow2Db(rms) - Sdr_Spectrum_Get_Demod_Noise_Est_Db();
     } else {
         s_signal_metric = 0.0f;
     }
@@ -1433,8 +1428,7 @@ void Sdr_CW_Demod(const Sdr_IQ_Data *data, float *audio)
 
 float Sdr_CW_GetSignalMetric(void)
 {
-    // Add offset to align with other modulations
-    return s_signal_metric - 6.0f;
+    return s_signal_metric;
 }
 
 float Sdr_CW_Get_Rx_Level_Db(void)

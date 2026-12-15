@@ -35,8 +35,6 @@
  * s_state.filter_low/high give the user passband; the noise estimate is scaled
  * from that width down to the reference band. */
 #define SDR_SSB_SQUELCH_REF_HZ 400.0f
-/* Shifts the flat-noise metric to ~0; a voiced signal lands above it. */
-#define SDR_SSB_SQUELCH_BIAS   7.0f
 
 /* LPF filter */
 static arm_biquad_casd_df1_inst_f32 s_lpf;
@@ -300,18 +298,6 @@ static void apply_filters_rx(float *audio, uint32_t size) {
     arm_biquad_cascade_df1_f32(&s_hpf, audio, audio, size);
 }
 
-static float block_peak(const float *x, uint32_t size) {
-    float peak = 0.0f;
-
-    for (uint32_t n = 0; n < size; ++n) {
-        float mag = fabsf(x[n]);
-        if (mag > peak) {
-            peak = mag;
-        }
-    }
-    return peak;
-}
-
 /* Squelch metric on the pre-IIR tap: a spectral-slope term (low vs high band)
  * plus the in-band SNR of the low band. Noise invalid -> 0 (no data). */
 static void ssb_update_metric(const float *tap, uint32_t size) {
@@ -322,19 +308,21 @@ static void ssb_update_metric(const float *tap, uint32_t size) {
 
     arm_copy_f32(tap, s_metric_tap, size);
     arm_biquad_cascade_df1_f32(&s_metric_low, s_metric_tap, s_metric_tap, size);
-    float peak_low = block_peak(s_metric_tap, size);
+    float power_low;
+    arm_power_f32(s_metric_tap, size, &power_low);
 
     arm_copy_f32(tap, s_metric_tap, size);
     arm_biquad_cascade_df1_f32(&s_metric_high, s_metric_tap, s_metric_tap, size);
-    float peak_high = block_peak(s_metric_tap, size);
+    float power_high;
+    arm_power_f32(s_metric_tap, size, &power_high);
 
     if (!Sdr_Spectrum_Is_Noise_Valid()) {
         s_signal_metric = 0.0f;
         return;
     }
 
-    low_db  = Sdr_Lin2Db(peak_low);
-    high_db = Sdr_Lin2Db(peak_high);
+    low_db  = Sdr_Pow2Db(power_low / size);
+    high_db = Sdr_Pow2Db(power_high / size);
 
     pasband = (float)s_state.filter_high - (float)s_state.filter_low;
     if (pasband < 1.0f) {
@@ -343,8 +331,7 @@ static void ssb_update_metric(const float *tap, uint32_t size) {
     band_noise_db = Sdr_Spectrum_Get_Demod_Noise_Est_Db() -
                     Sdr_Pow2Db(pasband / SDR_SSB_SQUELCH_REF_HZ);
 
-    s_signal_metric = (low_db - band_noise_db) + (low_db - high_db) -
-                       SDR_SSB_SQUELCH_BIAS;
+    s_signal_metric = (low_db - band_noise_db) + (low_db - high_db) - 6.0f;
 }
 
 /* Fold one block of in-band power into the S-meter: EMA for noise rejection,
