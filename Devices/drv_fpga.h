@@ -105,6 +105,11 @@
  * (8/4/2/1), so a new valid epoch always starts on a tick boundary. */
 #define DRV_FPGA_RX_SETTLE_SAMPLES 128u
 
+/* Extra RX blank after leaving TX, in milliseconds. Covers the residual TX
+ * output still leaving the FPGA/DAC pipeline and the analog switch transient,
+ * which are much longer than the RX FIR response above; tune on hardware. */
+#define DRV_FPGA_RX_MUTE_MS 50u
+
 /*
  * I/Q sample format: the FPGA sends/receives 24-bit samples, left-justified
  * into the top 24 bits of an int32 -> Q1.31 (bit31 = sign, full CMSIS q31

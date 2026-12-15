@@ -716,12 +716,12 @@ static void fpga_sample_rate_config(uint8_t fftdec) {
     s_state.fftdec = fftdec;
 }
 
-/* Start a new valid raw epoch at the committed branch/rate. The next samples
- * up to valid_from are the RX filter transition; consumers must skip them.
- * Runs under the IRQ mask held by Drv_Fpga_Service. */
-static void fpga_raw_start_epoch(void) {
+/* Start a new valid raw epoch at the committed branch/rate. The next settle
+ * samples up to valid_from are the RX filter transition; consumers must skip
+ * them. Runs under the IRQ mask held by Drv_Fpga_Service. */
+static void fpga_raw_start_epoch(uint32_t settle_samples) {
     s_raw.generation++;
-    s_raw.valid_from   = s_raw.wr_total + DRV_FPGA_RX_SETTLE_SAMPLES;
+    s_raw.valid_from   = s_raw.wr_total + settle_samples;
     s_raw.epoch_m      = s_state.m_samples;
     s_raw.epoch_fftdec = s_state.fftdec;
 }
@@ -766,7 +766,18 @@ static void fpga_service_deferred(void) {
          * committed together above, so they share a single valid_from. RX->TX
          * does not invalidate the raw stream: it is not written in TX. */
         if (starting_rx || rate_committed) {
-            fpga_raw_start_epoch();
+            uint32_t settle = DRV_FPGA_RX_SETTLE_SAMPLES;
+
+            if (starting_rx) {
+                uint32_t ticks = (DRV_FPGA_RX_MUTE_MS * BOARD_AUDIO_SAMPLE_RATE_HZ +
+                                  999u) / 1000u;
+                uint32_t samples = ticks * s_state.m_samples;
+
+                if (samples > settle) {
+                    settle = samples;
+                }
+            }
+            fpga_raw_start_epoch(settle);
         }
         return;
     }
