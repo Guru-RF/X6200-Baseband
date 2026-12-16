@@ -51,7 +51,7 @@ static void app_init(void) {
 
     Bsp_Init();
     Bsp_Log_Init();
-    LOG_INFO("x6200_bb_fw boot");
+    LOG_INFO("x6200_bb_fw boot " BOARD_FW_VERSION);
     /* Lit from boot until the host brings the radio up: a steady green marks the
      * firmware as alive while it initializes. */
     Bsp_Board_SetStatusLedGreen(true);
