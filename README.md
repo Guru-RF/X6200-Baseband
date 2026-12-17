@@ -24,12 +24,36 @@ load or a suitable antenna, and mind RF exposure.
 A from-scratch replacement for the original base-band firmware of the X6200 base
 board (an STM32H725 microcontroller with an FPGA in the RF path). It runs the
 receive and transmit signal chains, the power and temperature protections, the
-automatic antenna tuner control, and the interface to the host (the radio's GUI
-application).
+automatic antenna tuner control, and the interface to the host (the Linux side
+of the transceiver).
 
 The FPGA is treated as a black box: the firmware streams baseband I/Q to and
 from it and configures tuning and sample rate over a parallel bus. The RF
 down-conversion, up-conversion and sample-rate decimation happen inside the FPGA.
+
+## How the pieces fit together
+
+The X6200 is a single unit built from two cooperating parts:
+
+- **The base board** (the firmware for it lives in this repository) is the
+  radio itself. The antenna, external microphone and speaker connect to it; it
+  has no screen or controls of its own. Its firmware does all receive and
+  transmit signal processing, including modulation/demodulation and audio
+  processing, controls the antenna tuner and battery charger, manages the
+  RX/TX path and analog filters, generates the CW signal, and reports status
+  to the Linux side.
+- **The Linux side** (the "host" in this repository) is the part the user
+  sees: a non-touchscreen display, buttons and three tuning knobs, running the
+  GUI application distributed as an operating system image for the
+  transceiver. It controls the base board — changing modulation, frequency and
+  filters much like external CAT control — and displays the waterfall/spectrum,
+  battery charge, output power and SWR. It also stores user settings such as
+  volume, per-band frequencies and CW speed.
+
+Community projects distribute alternative GUI applications as alternative
+firmware for the Linux side. The base-board firmware keeps the original
+I2C/UART interface, so it works with both the original Linux-side firmware and
+alternative ones.
 
 ## Features
 
@@ -92,6 +116,41 @@ ultimatic), RIT/XIT, ATU, PA bias, split, voice recorder, SWR scan and charger
 ## Releases
 
 Pre-built firmware binaries are published on the GitHub [Releases](https://github.com/gdyuldin/x6200_bb_fw/releases) page.
+
+### Updating the base firmware
+
+Updating the base firmware from an `.xgf` file completely replaces the
+application firmware stored in the base-board MCU.
+
+Each release provides two files:
+
+- `x6200_bb_fw_*.xgf` — the base-board firmware;
+- `update_base_*.*.*.img.zip` — a bootable SD card image that copies the
+  firmware into the right place on the transceiver and powers it off.
+
+To update with the bootable image:
+
+1. Write the `update_base_*.*.*.img.zip` image to an SD card with Rufus or
+   balenaEtcher.
+2. Insert the card into the transceiver and turn it on. After the image boots
+   and copies the firmware, the transceiver powers itself off.
+3. Remove the SD card and turn the transceiver on.
+4. Open `SYSTEM -> FIRMWARE UPGRADE` in the menu and select the file whose name
+   starts with `x6200_bb_fw`.
+
+The original firmware file is not deleted from the transceiver's file system:
+it stays there and can still be selected in the same menu to return to the
+original firmware.
+
+If you later run a vendor firmware update, the `x6200_bb_fw` file is removed
+from the transceiver's file system, but the installed firmware stays in the
+MCU: the file is only needed when the update is started from the menu.
+
+#### Another way to update
+
+You can copy `x6200_bb_fw_*.xgf` directly into `/usr/firmware` on the
+transceiver, for example over Wi-Fi with FileZilla or WinSCP, and then select
+it in `SYSTEM -> FIRMWARE UPGRADE`.
 
 PA bias, and therefore transmit, is enabled on board revisions 0 and 1; on later
 revisions the firmware is receive-only by default.
