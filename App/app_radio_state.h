@@ -61,7 +61,8 @@ bool App_RadioState_GetSwrScan(void);
 /*
  * Voice recording mode from host `sple_atue_trx` bit 3. Staged like split.
  * While set the radio keeps its RF path and stays in RX: the codec loops the
- * microphone to HPL and the host line-in to HPR/LOR instead of demodulating.
+ * microphone to the host output (HPL) and the host line-in to HPR instead of
+ * demodulating.
  */
 void App_RadioState_SetVoiceRec(bool on);
 bool App_RadioState_GetVoiceRec(void);
@@ -119,13 +120,14 @@ void    App_RadioState_SetTxPwr(float txpwr_w);
 
 /*
  * rxvol is the host-facing RX volume 0..100 (0.5 dB per step). Values up to
- * 70 attenuate the speaker/phones driver; above 70 the left DAC gets digital
- * boost for a quiet band. The setter stores the raw value and derives the HPR
- * driver gain, its mute bit and the DAC multipliers.
+ * 70 attenuate the speaker/phones driver; above 70 the speaker DAC gets
+ * digital boost for a quiet band. The setter stores the raw value and derives
+ * the HPR driver gain, its mute bit and the DAC multipliers.
  * GetLeftDacScale/GetRightDacScale are mode-aware for the ISR: in normal RX
- * the left DAC carries HPR and host, the right DAC carries USB/LOR; in
- * voice_rec the left DAC carries the microphone (fixed level) and the right
- * DAC carries the host line-in to HPR/LOR.
+ * the left DAC carries the host output (HPL), the right DAC carries the
+ * speaker/phones (HPR) and USB output (LOR); in voice_rec the left DAC carries
+ * the microphone to the host and the right DAC carries the host line-in to
+ * HPR. The left DAC uses a fixed digital scale independent of rxvol.
  * GetHprGainDb/IsMuted feed the codec driver from thread context.
  */
 void   App_RadioState_SetRxVol(uint8_t rxvol);

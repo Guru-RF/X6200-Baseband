@@ -58,14 +58,11 @@
 #define AIC3204_P1_REG_MICPGA_R     0x3Cu
 
 /*
- * Output routing (page 1 R12..R15). HPL and HPR are normally both fed from the
- * left DAC so the host volume can drive the per-output HPR gain without moving
- * HPL: HPR takes the left DAC with inverted sign (D4), HPL the non-inverted one
- * (D3). Voice recording switches HPR to the right DAC at runtime
- * (Drv_Codec_SetHprSource). LOL/LOR stay on their own DAC.
+ * Output routing (page 1 R12..R15). HPL (host out) takes the left DAC
+ * non-inverted (D3). HPR (speaker/phones) and LOR (USB out) take the right DAC
+ * (D3). LOL is unused.
  */
 #define AIC3204_ROUTE_HPL_DACL_P    0x08u
-#define AIC3204_ROUTE_HPR_DACL_N    0x10u
 #define AIC3204_ROUTE_HPR_DACR_P    0x08u
 #define AIC3204_ROUTE_LOL_DACL      0x08u
 #define AIC3204_ROUTE_LOR_DACR      0x08u
@@ -175,7 +172,7 @@ static const DrvCodecRegWrite s_init_seq_post[] = {
     { AIC3204_PAGE_1, AIC3204_REG_PAGE_SEL, AIC3204_PAGE_1 },
     { AIC3204_PAGE_1, 0x09u, 0x3Fu }, /* Output Driver Power Control */
     { AIC3204_PAGE_1, AIC3204_P1_REG_HPL_ROUTING, AIC3204_ROUTE_HPL_DACL_P },
-    { AIC3204_PAGE_1, AIC3204_P1_REG_HPR_ROUTING, AIC3204_ROUTE_HPR_DACL_N },
+    { AIC3204_PAGE_1, AIC3204_P1_REG_HPR_ROUTING, AIC3204_ROUTE_HPR_DACR_P },
     { AIC3204_PAGE_1, AIC3204_P1_REG_LOL_ROUTING, AIC3204_ROUTE_LOL_DACL },
     { AIC3204_PAGE_1, AIC3204_P1_REG_LOR_ROUTING, AIC3204_ROUTE_LOR_DACR },
     { AIC3204_PAGE_1, AIC3204_P1_REG_HP_GAIN_L, 0x40u }, /* HPL Driver Gain */
@@ -503,33 +500,6 @@ int Drv_Codec_SetHPRGain(bool on, int8_t level) {
     rc = SetOutGain(AIC3204_P1_REG_HP_GAIN_R, on, level);
     if (rc != 0) {
         LOG_DEBUG("SetHPRGain gain failed (%d)", rc);
-    }
-    return rc;
-}
-
-int Drv_Codec_SetHprSource(DrvCodecHprSource source) {
-    uint8_t value;
-    int     rc;
-
-    switch (source) {
-    case DRV_CODEC_HPR_SRC_DACL_N:
-        value = AIC3204_ROUTE_HPR_DACL_N;
-        break;
-    case DRV_CODEC_HPR_SRC_DACR_P:
-        value = AIC3204_ROUTE_HPR_DACR_P;
-        break;
-    default:
-        return -EINVAL;
-    }
-
-    rc = codec_write_reg(AIC3204_REG_PAGE_SEL, AIC3204_PAGE_1);
-    if (rc != 0) {
-        LOG_DEBUG("hpr routing page select failed (%d)", rc);
-        return rc;
-    }
-    rc = codec_write_reg(AIC3204_P1_REG_HPR_ROUTING, value);
-    if (rc != 0) {
-        LOG_DEBUG("SetHprSource failed (%d)", rc);
     }
     return rc;
 }

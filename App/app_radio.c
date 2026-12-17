@@ -55,6 +55,8 @@
  * loop; tune on hardware. */
 #define APP_RADIO_TX_HOST_IN_GAIN 0x00u
 
+
+
 /* Host DEMOD stream level normalizer: a slow gain from the spectrum noise
  * estimate so the band noise sits near APP_RADIO_STREAM_NOISE_DBFS, leaving
  * int16 headroom for strong signals. Tune the target and the slew on hardware. */
@@ -154,8 +156,6 @@ static bool           s_hpr_valid;
 static DrvCodecInputR s_applied_input_r;
 static uint8_t        s_applied_gain_r;
 static bool           s_input_r_valid;
-static DrvCodecHprSource s_applied_hpr_source;
-static bool           s_hpr_source_valid;
 
 static float s_mic_audio[DRV_CODEC_BLOCK_FRAMES] __attribute__((aligned(32)));
 static float s_in_audio[DRV_CODEC_BLOCK_FRAMES];
@@ -629,8 +629,8 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         radio_txin_inject(s_in_audio, n_samples);
     }
 
-    /* One multiplier per DAC per block: left DAC (HPR + host) and
-        * right DAC (USB/LOR). No I2C or state reads in the loop. */
+    /* One multiplier per DAC per block: left DAC (host) and right DAC
+     * (HPR + USB/LOR). No I2C or state reads in the loop. */
     float left_audio_out_k  = App_RadioState_GetLeftDacScale() * Q31_SCALE;
     float right_audio_out_k = App_RadioState_GetRightDacScale() * Q31_SCALE;
 
@@ -638,10 +638,9 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
     if (s_radio_mode == APP_RADIO_MODE_RX) {
         if (App_RadioState_GetVoiceRec()) {
             /* Voice recording: neither demodulation nor modulation runs. The
-             * left ADC (microphone, after the microphone EQ) goes to the left
-             * DAC and the right ADC (host line-in) to the right DAC, both with
-             * the same block scale as the modulation input. s_in_audio stays a
-             * TX-only buffer. */
+             * microphone (after the microphone EQ) goes to the left DAC (host)
+             * and the host line-in to the right DAC (HPR speaker). s_in_audio
+             * stays a TX-only buffer. */
             if ((App_Stream_GetHostAudioRoutes() & APP_STREAM_ROUTE_PLAY) != 0u) {
                 /* Host playback route: the recovered host audio drives the
                  * speaker in place of the local monitor passthrough. */
@@ -655,7 +654,8 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
                         clip_q63_to_q31(sample * right_audio_out_k);
                 }
             } else {
-                const float mic_k  = 20.0f * left_audio_out_k;
+                /* Microphone preamp into the host DAC; tune on hardware. */
+                const float mic_k  = 6.0f * left_audio_out_k;
                 const float host_k = audio_in_q31_to_f * right_audio_out_k;
 
                 for (size_t i = 0; i < n_samples; i++) {
@@ -860,6 +860,17 @@ static void audio_apply_usb(void) {
     audio_apply_input_gain(DRV_CODEC_IN_L_USB, App_RadioState_GetLing());
 }
 
+static int8_t usb_lor_gain(uint8_t loutg) {
+    /* loutg is the host line-out byte; USB (LOR) shares the speaker DAC, whose
+     * base sits below the host DAC, so the driver gain is shifted up. */
+    int gain = (int)loutg + 8;
+
+    if (gain > DRV_CODEC_OUT_GAIN_MAX) {
+        gain = DRV_CODEC_OUT_GAIN_MAX;
+    }
+    return (int8_t)gain;
+}
+
 static void audio_apply_loutg(void) {
     uint8_t loutg = App_RadioState_GetLoutg();
     int     rc;
@@ -867,7 +878,7 @@ static void audio_apply_loutg(void) {
     if (s_loutg_valid && loutg == s_applied_loutg) {
         return;
     }
-    rc = Drv_Codec_SetLORGain(true, (int8_t)(loutg - 5));
+    rc = Drv_Codec_SetLORGain(true, usb_lor_gain(loutg));
     if (rc == 0) {
         s_applied_loutg = loutg;
         s_loutg_valid   = true;
@@ -919,35 +930,16 @@ static void audio_apply_input_r(DrvCodecInputR input, uint8_t gain) {
     LOG_DEBUG("audio input r %u gain %u", (unsigned)input, (unsigned)gain);
 }
 
-static void audio_apply_hpr_source(DrvCodecHprSource source) {
-    int rc;
-
-    if (s_hpr_source_valid && source == s_applied_hpr_source) {
-        return;
-    }
-    rc = Drv_Codec_SetHprSource(source);
-    if (rc == 0) {
-        s_applied_hpr_source = source;
-        s_hpr_source_valid   = true;
-        LOG_DEBUG("audio hpr source %u", (unsigned)source);
-    } else {
-        LOG_WARN("audio hpr source %u failed (%d)", (unsigned)source, rc);
-    }
-}
-
-/* Voice recording: microphone to HPL (host), host line-in to HPR and LOR.
- * HPR and LOR share the right DAC, so the host signal also reaches USB. */
+/* Voice recording: microphone to the host output (HPL), host line-in to HPR. */
 static void audio_apply_voice_rec(void) {
     audio_apply_mic();
     audio_apply_input_r(DRV_CODEC_IN_R_HOST, App_RadioState_GetLing());
-    audio_apply_hpr_source(DRV_CODEC_HPR_SRC_DACR_P);
 }
 
-/* Normal RX: HPR and host share the left DAC, USB/LOR the right DAC. */
+/* Normal RX: host (HPL) takes the left DAC; HPR and USB (LOR) share the right. */
 static void audio_apply_rx_normal(void) {
     audio_apply_mic();
     audio_apply_input_r(DRV_CODEC_IN_R_NONE, 0u);
-    audio_apply_hpr_source(DRV_CODEC_HPR_SRC_DACL_N);
 }
 
 static void audio_apply_tx_input(void) {
@@ -1084,7 +1076,6 @@ int App_Radio_Init(void) {
     s_loutg_valid   = true;
     s_hpr_valid     = false;
     s_input_r_valid = false;
-    s_hpr_source_valid = false;
     rc = Drv_Codec_SetBlockCallback(radio_block_cb, 0);
     if (rc != 0) {
         LOG_ERROR("set block callback failed (%d)", rc);
@@ -1102,9 +1093,10 @@ int App_Radio_Init(void) {
     // Set external mic power (inverted)
     Bsp_Gpio_Write((BspPin){GPIOG, GPIO_PIN_13}, GPIO_PIN_RESET);
 
-    Drv_Codec_SetHPLGain(true, 13); // HOST out
+    /* Analog driver trim for the host line; tune on hardware. */
+    Drv_Codec_SetHPLGain(true, 11); // HOST out
     Drv_Codec_SetLOLGain(false, 15);
-    Drv_Codec_SetLORGain(true, -5); // USB out
+    Drv_Codec_SetLORGain(true, usb_lor_gain(0u)); // USB out
     audio_apply_hpr();              // SPEAKER/phones, from the initial rxvol
 
     /* The radio stays APP_RADIO_MODE_OFF until the host configuration commits

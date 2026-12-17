@@ -56,8 +56,8 @@ typedef struct {
     uint8_t       rxvol;
     int8_t        hpr_gain_db;
     bool          hpr_mute;
-    float         left_dac_scale;
-    float         voice_rec_right_dac_scale;
+    float         speaker_dac_scale;
+    float         voice_rec_dac_scale;
     uint8_t       mic_sel;
     uint8_t       ling;
     uint8_t       loutg;
@@ -76,20 +76,18 @@ static AppRadioState s_edit;
 static bool          s_edit_pending;
 
 #define APP_RADIO_STATE_RXVOL_MAX 100u
-/* Below this point rxvol attenuates the HPR driver; above it the left DAC is
- * boosted digitally instead. */
+/* Below this point rxvol attenuates the HPR driver; above it the speaker DAC
+ * is boosted digitally instead. */
 #define APP_RADIO_STATE_RXVOL_ATT_MAX 70u
 /* RIT/XIT offsets are limited to +-2000 Hz by the host protocol. */
 #define APP_RADIO_STATE_OFFSET_MAX_HZ 2000
-/* Left DAC digital level at maximum HPR gain, and the fixed right DAC (USB /
- * LOR) level at normal RX. */
-#define APP_RADIO_STATE_LEFT_DB  (-41.0f)
-#define APP_RADIO_STATE_RIGHT_DB (-28.0f)
+/* Speaker DAC digital level at maximum HPR gain. */
+#define APP_RADIO_STATE_SPEAKER_DB  (-41.0f)
 
-/* Left-DAC multipliers for the 0 / 0.5 dB fine step (also the voice_rec
- * right-DAC scale) and the fixed normal-RX right-DAC multiplier. */
-static float s_left_scale[2];
-static float s_right_scale;
+/* Speaker-DAC multipliers for the 0 / 0.5 dB fine step (also the voice_rec
+ * speaker scale) and the fixed host-DAC multiplier. */
+static float s_speaker_scale[2];
+static float s_host_scale;
 
 static float monitor_k_from_level(uint8_t level) {
     if (level == 0) {
@@ -100,13 +98,13 @@ static float monitor_k_from_level(uint8_t level) {
 }
 
 /*
- * Split the host RX volume (0..100, 0.5 dB per step) into the per-output HPR
+ * Split the RX volume (0..100, 0.5 dB per step) into the per-output HPR
  * driver gain and the DAC multipliers. Up to the split point A = (70 - rxvol)
  * * 0.5 dB is the wanted attenuation: the 1 dB driver step takes ceil(A) and
- * the remaining 0 / 0.5 dB goes into the left-DAC scale. Above the split point
- * the driver stays at maximum and the left DAC gets the boost for a quiet
- * band. rxvol 0 mutes HPR (the gain lands on DRV_CODEC_OUT_GAIN_MIN, which the
- * driver replaces when muting).
+ * the remaining 0 / 0.5 dB goes into the speaker-DAC scale. Above the split
+ * point the driver stays at maximum and the speaker DAC gets the boost for a
+ * quiet band. rxvol 0 mutes HPR (the gain lands on DRV_CODEC_OUT_GAIN_MIN,
+ * which the driver replaces when muting).
  */
 static void rxvol_apply(AppRadioState *st, uint8_t rxvol) {
     unsigned atten_half = 0u;
@@ -125,11 +123,11 @@ static void rxvol_apply(AppRadioState *st, uint8_t rxvol) {
     st->rxvol       = rxvol;
     st->hpr_gain_db = (int8_t)(DRV_CODEC_OUT_GAIN_MAX - (int)atten_db);
     st->hpr_mute    = (rxvol == 0u);
-    st->left_dac_scale = Sdr_Db2Lin(APP_RADIO_STATE_LEFT_DB +
-                                    0.5f * (float)(fine_half + boost_half));
-    /* In voice_rec HPR comes from the right DAC, which gets the same fine step
-     * but no quiet-band boost. */
-    st->voice_rec_right_dac_scale = s_left_scale[fine_half];
+    st->speaker_dac_scale = Sdr_Db2Lin(APP_RADIO_STATE_SPEAKER_DB +
+                                       0.5f * (float)(fine_half + boost_half));
+    /* In voice_rec the right DAC carries the host line-in to HPR and gets the
+     * fine step without the quiet-band boost. */
+    st->voice_rec_dac_scale = s_speaker_scale[fine_half];
 }
 
 /* The event bus only carries real changes, so the initial committed snapshot
@@ -153,9 +151,10 @@ static void publish_initial_blocks(void) {
 int App_RadioState_Init(void) {
     memset(&s_state, 0, sizeof(s_state));
     memset(&s_edit, 0, sizeof(s_edit));
-    s_left_scale[0] = Sdr_Db2Lin(APP_RADIO_STATE_LEFT_DB);
-    s_left_scale[1] = Sdr_Db2Lin(APP_RADIO_STATE_LEFT_DB + 0.5f);
-    s_right_scale   = Sdr_Db2Lin(APP_RADIO_STATE_RIGHT_DB);
+    s_speaker_scale[0] = Sdr_Db2Lin(APP_RADIO_STATE_SPEAKER_DB);
+    s_speaker_scale[1] = Sdr_Db2Lin(APP_RADIO_STATE_SPEAKER_DB + 0.5f);
+    /* Fixed host DAC scale leaving headroom for signal peaks and driver trim. */
+    s_host_scale       = Sdr_Db2Lin(-10.0f);
     /* Boot volume is 0: HPR muted, host and USB still driven. */
     rxvol_apply(&s_state, 0u);
     s_state.freq_hz[APP_RADIO_VFO_A] = BOARD_DEFAULT_FREQ_HZ;
@@ -882,14 +881,12 @@ uint8_t App_RadioState_GetRfg(void) {
 }
 
 float App_RadioState_GetLeftDacScale(void) {
-    /* In voice_rec the left DAC carries the microphone to HPL; its level stays
-     * fixed so the host signal does not move with rxvol. */
-    return s_state.voice_rec ? s_left_scale[0] : s_state.left_dac_scale;
+    return s_host_scale;
 }
 
 float App_RadioState_GetRightDacScale(void) {
-    return s_state.voice_rec ? s_state.voice_rec_right_dac_scale
-                             : s_right_scale;
+    return s_state.voice_rec ? s_state.voice_rec_dac_scale
+                             : s_state.speaker_dac_scale;
 }
 
 int8_t App_RadioState_GetHprGainDb(void) {

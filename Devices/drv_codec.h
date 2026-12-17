@@ -52,13 +52,6 @@ typedef enum {
     DRV_CODEC_IN_R_HOST, /* line-in R:(host)    IN3_R, single-ended */
 } DrvCodecInputR;
 
-/* HPR output source: the codec can take it from either DAC. */
-typedef enum {
-    DRV_CODEC_HPR_SRC_DACL_N = 0, /* left DAC, inverted */
-    DRV_CODEC_HPR_SRC_DACR_P,     /* right DAC, non-inverted */
-} DrvCodecHprSource;
-
-
 /* Reset PB10, program the register sequence over I2C1. Negative on error. */
 int Drv_Codec_Init(void);
 /* cb == 0 clears the hook. */
@@ -83,7 +76,6 @@ int Drv_Codec_SetHPLGain(bool on, int8_t level);
 
 // SPEAKER/phones
 int Drv_Codec_SetHPRGain(bool on, int8_t level);
-int Drv_Codec_SetHprSource(DrvCodecHprSource source);
 
 // Unused
 int Drv_Codec_SetLOLGain(bool on, int8_t level);
