@@ -392,7 +392,7 @@ void Sdr_AGC_Init(void)
     agc_timing_init(&s_timing[SDR_AGC_SSB][SDR_AGC_SPEED_FAST],
                     2.0f, 50.0f, 40.0f);
     agc_timing_init(&s_timing[SDR_AGC_SSB][SDR_AGC_SPEED_SLOW],
-                    5.0f, 800.0f, 15.0f);
+                    5.0f, 400.0f, 20.0f);
 
     /* AM ignores the speed setting. */
     agc_timing_init(&s_timing[SDR_AGC_AM][SDR_AGC_SPEED_FAST],
