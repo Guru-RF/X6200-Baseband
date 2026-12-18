@@ -39,9 +39,10 @@ the stopband edge instead of the reference point.
 
 The script also emits per-filter noise measures: the normalized LPF equivalent
 noise bandwidth (ENBW), the normalized HPF blocking bandwidth, and the LPF
-attenuation at its ENBW.  These describe the response rather than a band edge;
-runtime uses them as a starting guess and as a common level reference, and
-measures the real digital band from the coefficients.
+attenuation at its ENBW.  These describe the response rather than a band edge.
+For each prototype it also emits a normalized noise-band table mapping target
+B/Fs to the reference frequency f_ref/Fs, including bilinear warping, so runtime
+can design for a requested noise bandwidth without a numerical integration.
 
     python3 tools/gen_iir_prototypes.py
 
@@ -88,6 +89,11 @@ FAMILIES = (
 )
 
 TYPES = ("lpf", "hpf")
+
+# Normalized noise-band table shared by every prototype: uniform nodes over
+# B/Fs from 0 to 0.5, storing f_ref/Fs at each node.
+NOISE_TABLE_LEN = 65
+NOISE_BW_MAX = 0.5
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SDR_DIR = REPO_ROOT / "App" / "SDR"
@@ -259,6 +265,67 @@ def _make_sections(family: dict, order: int, kind: str) -> tuple[np.ndarray, flo
     return np.array(sections, dtype=float), float(k), float(stop_edge)
 
 
+def _noise_quadrature():
+    """Fixed composite Gauss-Legendre rule for the noise-band integral."""
+    edges = np.array([
+        0.0, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 0.06, 0.1, 0.15, 0.2,
+        0.3, 0.4, 0.5, 0.65, 0.8, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0,
+        6.0, 8.0, 10.0, 14.0, 20.0, 28.0, 40.0, 64.0, 128.0, 256.0, 512.0,
+        1024.0, 2048.0, 4096.0, 8192.0, 16384.0, 32768.0, 65536.0,
+    ])
+    nodes, weights = np.polynomial.legendre.leggauss(20)
+    u_list = []
+    w_list = []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        mid = 0.5 * (lo + hi)
+        half = 0.5 * (hi - lo)
+        u_list.append(mid + half * nodes)
+        w_list.append(half * weights)
+    u = np.concatenate(u_list)
+    w = np.concatenate(w_list)
+    return u, w, float(u.max())
+
+
+def _noise_band_table(family: dict, order: int, kind: str,
+                      u_grid: np.ndarray, w_grid: np.ndarray,
+                      u_max: float) -> np.ndarray:
+    """Normalized f_ref/Fs table for target B/Fs on a uniform B/Fs grid."""
+    z, p, k, _ = _normalized_lpf(family, order)
+    if kind == "hpf":
+        z, p, k = sig.lp2hp_zpk(z, p, k, wo=1.0)
+    s = 1j * u_grid[:, None]
+    h = k * np.prod(s - z[None, :], axis=1) / np.prod(s - p[None, :], axis=1)
+    if kind == "lpf":
+        ref = abs(k * np.prod(-z) / np.prod(-p))
+        g = np.abs(h / ref) ** 2
+        g_tail = float(abs(k / ref) ** 2)
+    else:
+        ref = abs(k)
+        g = 1.0 - np.abs(h / ref) ** 2
+        g_tail = 0.0
+
+    x_grid = np.linspace(0.0, NOISE_BW_MAX, 1025)
+    x_inner = x_grid[1:-1]
+    a = np.tan(np.pi * x_inner)
+    denom = 1.0 + (a[:, None] * u_grid[None, :]) ** 2
+    integral = np.sum((w_grid * g)[None, :] / denom, axis=1)
+    if g_tail != 0.0:
+        integral += g_tail * (0.5 * np.pi - np.arctan(a * u_max)) / a
+    b_grid = np.concatenate(([0.0], a / np.pi * integral, [NOISE_BW_MAX]))
+
+    targets = np.linspace(0.0, NOISE_BW_MAX, NOISE_TABLE_LEN)
+    return np.interp(targets, b_grid, x_grid)
+
+
+def _emit_noise_table(out: TextIO, name: str, values: np.ndarray) -> None:
+    print(f"static const float {name}[{NOISE_TABLE_LEN}] = {{", file=out)
+    for index in range(0, len(values), 4):
+        chunk = ", ".join(_format_float(v) for v in values[index:index + 4])
+        print(f"    {chunk},", file=out)
+    print("};", file=out)
+    print(file=out)
+
+
 def _emit_array(out: TextIO, name: str, sections: np.ndarray, order: int,
                 kind: str, family: dict) -> None:
     stages = order // 2
@@ -292,7 +359,14 @@ def _emit_data_header(out: TextIO) -> None:
     print(" * and ENBW values are separate measures of the response relative to", file=out)
     print(" * the reference point, not band edges; the high-pass has no finite", file=out)
     print(" * analog ENBW, so it carries a blocking bandwidth instead.", file=out)
+    print(" *", file=out)
+    print(" * Each noise table stores f_ref/Fs at uniform nodes of B/Fs from 0", file=out)
+    print(" * to SDR_IIR_NOISE_BW_MAX, so the reference frequency can be looked up", file=out)
+    print(" * for a requested B without measuring the digital response.", file=out)
     print(" */", file=out)
+    print(file=out)
+    print(f"#define SDR_IIR_NOISE_TABLE_LEN {NOISE_TABLE_LEN}u", file=out)
+    print(f"#define SDR_IIR_NOISE_BW_MAX {_format_float(NOISE_BW_MAX)}", file=out)
     print(file=out)
 
 
@@ -331,6 +405,8 @@ def _emit_descriptor_table(out: TextIO, rows: list) -> None:
     print("    uint8_t      stages;         /* biquad sections, analog order / 2 */", file=out)
     print("    const float *lpf;            /* [stages][6] analog LPF sections */", file=out)
     print("    const float *hpf;            /* [stages][6] analog HPF sections */", file=out)
+    print("    const float *noise_lpf;      /* [SDR_IIR_NOISE_TABLE_LEN] f_ref/Fs vs B/Fs */", file=out)
+    print("    const float *noise_hpf;      /* [SDR_IIR_NOISE_TABLE_LEN] f_ref/Fs vs B/Fs */", file=out)
     print("    float        stop_edge_lpf;  /* LPF stopband edge relative to the ref point */", file=out)
     print("    float        stop_edge_hpf;  /* HPF stopband edge relative to the ref point */", file=out)
     print("    float        noise_norm_lpf; /* LPF passband ENBW, analog, rad/s */", file=out)
@@ -340,12 +416,15 @@ def _emit_descriptor_table(out: TextIO, rows: list) -> None:
     print(file=out)
     print(f"static const {PROTO_TYPE} {PROTO_TABLE}[{len(rows)}] = {{", file=out)
     for row in rows:
-        print("    {{{family}, {stages}u, &{lpf}[0][0], &{hpf}[0][0], {sl}, {sh}, "
+        print("    {{{family}, {stages}u, &{lpf}[0][0], &{hpf}[0][0], "
+              "&{nlpf}[0], &{nhpf}[0], {sl}, {sh}, "
               "{nl}, {nh}, {att}}},  /* {sc} */".format(
                   family=_family_enum(row["family"]),
                   stages=row["stages"],
                   lpf=row["lpf"],
                   hpf=row["hpf"],
+                  nlpf=row["noise_lpf"],
+                  nhpf=row["noise_hpf"],
                   sl=_format_float(row["stop_edge_lpf"]),
                   sh=_format_float(row["stop_edge_hpf"]),
                   nl=_format_float(row["noise_norm_lpf"]),
@@ -387,6 +466,7 @@ def main(argv: Iterable[str]) -> int:
     rows = []
     with OUTPUT_PATH.open("w") as out:
         _emit_data_header(out)
+        u_grid, w_grid, u_max = _noise_quadrature()
         for family in FAMILIES:
             for order in family["orders"]:
                 stop_edge = {}
@@ -398,12 +478,21 @@ def main(argv: Iterable[str]) -> int:
                 z_lp, p_lp, k_lp, _ = _normalized_lpf(family, order)
                 z_hp, p_hp, k_hp = sig.lp2hp_zpk(z_lp, p_lp, k_lp, wo=1.0)
                 enbw = _enbw_lpf(z_lp, p_lp, k_lp)
+                noise_names = {}
+                for kind in TYPES:
+                    name = ARRAY_NAME[(family["name"], order, kind)] + "_noise"
+                    _emit_noise_table(out, name,
+                                      _noise_band_table(family, order, kind,
+                                                        u_grid, w_grid, u_max))
+                    noise_names[kind] = name
                 rows.append({
                     "family": family,
                     "order": order,
                     "stages": order // 2,
                     "lpf": ARRAY_NAME[(family["name"], order, "lpf")],
                     "hpf": ARRAY_NAME[(family["name"], order, "hpf")],
+                    "noise_lpf": noise_names["lpf"],
+                    "noise_hpf": noise_names["hpf"],
                     "stop_edge_lpf": stop_edge["lpf"],
                     "stop_edge_hpf": stop_edge["hpf"],
                     "noise_norm_lpf": enbw,
