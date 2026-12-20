@@ -11,7 +11,8 @@ NVRAM_SRCS   = test_nvram.c ../Devices/drv_nvram.c ../Devices/drv_eeprom.c
 HM_KEY_SRCS  = test_hm_key.c ../Devices/drv_hm_key_decode.c
 PCA9535_SRCS = test_pca9535.c ../Devices/drv_pca9535.c
 COBS_SRCS    = test_cobs.c ../App/app_cobs.c
-BINS = test_nvram test_hm_key test_pca9535 test_cobs
+HLEXT_SRCS   = test_hostlink_ext.c ../App/app_hostlink_ext.c
+BINS = test_nvram test_hm_key test_pca9535 test_cobs test_hostlink_ext
 
 .PHONY: all run clean
 
@@ -29,11 +30,15 @@ test_pca9535: $(PCA9535_SRCS)
 test_cobs: $(COBS_SRCS)
 	$(CC) $(CFLAGS) -I../App $(INCLUDES) -o $@ $(COBS_SRCS)
 
+test_hostlink_ext: $(HLEXT_SRCS)
+	$(CC) $(CFLAGS) -Istubs_hostlink -I../App -o $@ $(HLEXT_SRCS)
+
 run: $(BINS)
 	./test_nvram
 	./test_hm_key
 	./test_pca9535
 	./test_cobs
+	./test_hostlink_ext
 
 clean:
 	rm -f $(BINS)
