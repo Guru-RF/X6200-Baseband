@@ -10,7 +10,7 @@
 #include "board_config.h"
 #include "bsp_irq.h"
 #include "drv_adc_mon.h"
-#include "drv_fpga.h"
+#include "drv_codec.h"
 #include "sdr_common.h"
 
 #define APP_ALC_Q15_ONE ((int32_t)32768)
@@ -84,18 +84,43 @@
  * reference down with them. */
 #define APP_ALC_K_REF_RISE_ALPHA 0.1f
 #define APP_ALC_K_REF_FALL_ALPHA (1.0f / 750.0f)
-/* Lower bound on the slow feed-forward gain. The upper bound stays at unity:
- * the layers are absolute limits combined by min, so a boost needs a baseline
- * change (out of scope). */
-#define APP_ALC_G_SLOW_MIN 0.1f
-/* Backoff applied to the slow feed-forward gain until the transfer is measured
- * for the current band: a cold start from the seed K overshoots the setpoint, so
- * it begins this far below and climbs through the learned K. */
-#define APP_ALC_COLD_BACKOFF_DB 3.0f
-/* Slew limit of the slow trim, dB per second. K_est moves smoothly, but a band
- * recall or a large level correction can still ask for a step in the applied
- * gain. */
-#define APP_ALC_G_SLOW_SLEW_DB_PER_S 20.0f
+/* Calibration baseline bounds. The upper bound is the explicit headroom for
+ * unit spread and temperature over the per-band level table; the lower bound
+ * keeps a broken K estimate from muting the drive. */
+#define APP_ALC_G_CAL_MIN 0.1f
+#define APP_ALC_G_CAL_MAX_DB 3.0f
+/* Backoff applied to the calibration gain until the transfer is measured for
+ * the current band: a cold start from the seed K overshoots the setpoint, so it
+ * begins this far below and climbs through the learned K. */
+#define APP_ALC_COLD_BACKOFF_DB 2.0f
+/* Slew limit of the calibration gain, dB per second. K_est moves smoothly, but a
+ * band recall or a large level correction can still ask for a step in the
+ * applied gain. */
+#define APP_ALC_G_CAL_SLEW_DB_PER_S 20.0f
+
+/* Slow level limiter: attack on sustained average forward power above the
+ * setpoint, release in pauses and at a 0 W setpoint. The deadband keeps
+ * modulated envelopes from breathing around the setpoint. */
+#define APP_ALC_SCAN_DT_S ((float)DRV_ADC_MON_SCAN_PERIOD_US * 1.0e-6f)
+#define APP_ALC_G_LEVEL_HYST 0.03f
+/* The level limiter closes a loop through the 50 ms fwd_avg filter; a much
+ * faster attack is underdamped and overshoots the setpoint. */
+#define APP_ALC_G_LEVEL_ATTACK_TAU_S 0.05f
+/* Release while a weak signal is still present (fwd above the silence floor):
+ * the working point must follow a drive reduction quickly. In deep silence
+ * (pre-carrier pause, TX gaps) release is much slower so the learned level
+ * survives into the next transmission. */
+#define APP_ALC_G_LEVEL_RELEASE_TAU_S 1.0f
+#define APP_ALC_G_LEVEL_SILENCE_TAU_S 10.0f
+#define APP_ALC_G_LEVEL_SILENCE_FRAC 0.05f
+#define APP_ALC_G_LEVEL_MIN 0.01f
+
+/* Feed-forward peak limiter: per-sample smoothing in the sample domain plus a
+ * look-ahead line of one TX block, so a peak at the start of a block is seen
+ * early enough for the attack ramp. */
+#define APP_ALC_LOOKAHEAD_SAMPLES DRV_CODEC_BLOCK_FRAMES
+#define APP_ALC_G_FAST_ATTACK_SAMPLES 16.0f
+#define APP_ALC_G_FAST_RELEASE_SAMPLES 384.0f
 
 /* Clamp window for the per-band level calibration (dBFS). Guards against a held
  * console key overdriving the PA. */
@@ -119,8 +144,10 @@
 #define APP_ALC_TX_RAMP_STEPS_LONG  64u
 #define APP_ALC_TX_RAMP_STEPS_SHORT 32u
 /* Transport delay from the applied drive to the measured forward power, measured
- * on hardware. K compares the current fwd against the prediction from that many
- * blocks ago; this matters only on fast level changes (AM/SSB voice). */
+ * on hardware. The prediction is formed on the delayed block that is actually
+ * staged, so the look-ahead line does not change this delay. K compares the
+ * current fwd against the prediction from that many blocks ago; this matters
+ * only on fast level changes (AM/SSB voice). */
 #define APP_ALC_K_DELAY_BLOCKS 6u
 /* Blocks of TX drive ignored before the first K update. After the drive was
  * absent the delay line holds no TX data, and dividing the detector floor by a
@@ -174,11 +201,13 @@ typedef struct {
 } AlcBandCal;
 
 typedef struct {
-    volatile int32_t  g_slow_q15;
-    volatile int32_t  g_fast_q15;
-    int32_t           fast_clamp_q15;
-    int32_t           swr_clamp_q15;
-    int32_t           ext_alc_q15;
+    volatile float    g_cal;
+    volatile float    g_level;
+    volatile float    g_fast;
+    volatile int32_t  fast_clamp_q15;
+    volatile int32_t  swr_clamp_q15;
+    volatile int32_t  ext_alc_q15;
+    volatile int32_t  gain_rel_q15;
     volatile uint32_t gain_q15;
     volatile uint8_t  active_layer;
 } AlcLayers;
@@ -202,6 +231,7 @@ typedef struct {
     volatile float ref_avg_w;
     volatile float iq_pow_pk;
     volatile float p_pred;
+    volatile float drive_pow_pk;
     float          iq_pow_avg;
     float          pred_pow_avg;
     float          gain_avg;
@@ -274,6 +304,34 @@ typedef struct {
 } AlcCounters;
 
 typedef struct {
+    bool  active;
+    bool  tune;
+    float g_level;
+    float g_fast;
+    float fast_clamp;
+    float swr_clamp;
+    float ext_alc;
+    float p_pred;
+    float target_w;
+} AlcIndState;
+
+/* TX float-domain stage state: look-ahead line and the smoothed feed-forward
+ * gain curve. Filled and consumed in the I2S DMA ISR; reset at TX start, band
+ * change, tune/bypass transitions and when silence replaces the stream. */
+typedef struct {
+    float    i[APP_ALC_LOOKAHEAD_SAMPLES];
+    float    q[APP_ALC_LOOKAHEAD_SAMPLES];
+    uint32_t pos;
+    float    g_smooth;
+    float    fast_attack_alpha;
+    float    fast_release_alpha;
+    float    g_cal_max;
+    float    level_attack_alpha;
+    float    level_release_alpha;
+    float    level_release_silence_alpha;
+} AlcTxFloat;
+
+typedef struct {
     uint8_t band_index;
     bool    band_valid;
     float   level_scale;
@@ -291,16 +349,16 @@ typedef struct {
 } AlcBandK;
 
 static const AlcBandCal s_band_default[APP_ALC_BAND_COUNT] = {
-    {  1900000u, -13.3f },
-    {  3700000u, -16.5f },
-    {  5360000u, -16.0f },
-    {  7100000u, -15.6f },
-    { 10100000u, -13.7f },
-    { 14200000u, -13.9f },
-    { 18100000u, -14.9f },
-    { 21200000u, -14.6f },
-    { 24900000u, -12.7f },
-    { 28500000u, -12.0f },
+    {  1900000u, -16.3f },
+    {  3700000u, -19.5f },
+    {  5360000u, -19.0f },
+    {  7100000u, -18.6f },
+    { 10100000u, -16.7f },
+    { 14200000u, -16.9f },
+    { 18100000u, -17.9f },
+    { 21200000u, -17.6f },
+    { 24900000u, -15.7f },
+    { 28500000u, -15.0f },
     { 51000000u, -8.0f },
 };
 
@@ -317,6 +375,7 @@ static AlcPredDelay  s_delay;
 static AlcTxRamp     s_tx_ramp;
 static AlcRampProbe  s_ramp;
 static AlcCounters   s_counters;
+static AlcTxFloat    s_tx_f;
 
 /* Internals of the last ramp-probe finalize, consumed by the logging probe
  * (APP_ALC_PROBE). Not reset between transmissions. */
@@ -331,6 +390,7 @@ static struct {
 } s_ramp_info;
 
 static volatile bool     s_bypass;
+static volatile bool     s_tx_active;
 static volatile bool     s_tx_const_env;
 
 static uint32_t isqrt_u32(uint32_t x) {
@@ -375,22 +435,107 @@ static uint32_t watts_to_mw(float w) {
     return (uint32_t)(w * 1000.0f);
 }
 
-static uint8_t alc_level_from_gain(uint32_t gain_q15) {
-    float level;
+/* Full scale 25 dB, 0 = unity gain (no limitation); a zero factor is full
+ * limitation, not the "muted" state of the raw gain. */
+static float alc_level_from_factor(float factor) {
+    float db;
 
-    if (gain_q15 == 0u) {
-        return 0u;
+    if (!(factor > 0.0f)) {
+        return 25.0f;
+    }
+    if (factor >= 1.0f) {
+        return 0.0f;
+    }
+    db = -20.0f * log10f(factor);
+    if (db >= 25.0f) {
+        return 25.0f;
+    }
+    return db;
+}
+
+static void alc_indicator_read_locked(AlcIndState *st) {
+    st->active = !s_bypass && s_setpoint.limit_mw != 0u &&
+                 !s_tx_ramp.tx_ramp_active;
+    st->tune = s_tune.active;
+    st->g_level = s_layers.g_level;
+    st->g_fast = s_layers.g_fast;
+    st->fast_clamp =
+        (float)s_layers.fast_clamp_q15 / (float)APP_ALC_Q15_ONE;
+    st->swr_clamp = (float)s_layers.swr_clamp_q15 / (float)APP_ALC_Q15_ONE;
+#if APP_ALC_EXT_ALC_ENABLE
+    st->ext_alc = (float)s_layers.ext_alc_q15 / (float)APP_ALC_Q15_ONE;
+#else
+    st->ext_alc = 1.0f;
+#endif
+    st->p_pred   = s_measure.p_pred;
+    st->target_w = (float)s_setpoint.limit_mw * 0.001f;
+}
+
+static float alc_indicator_calc(const AlcIndState *st,
+                                float *overdrive_level, float *swr_level,
+                                float *ext_level) {
+    float od  = 0.0f;
+    float swr = 0.0f;
+    float ext = 0.0f;
+    float total;
+    float g_limit;
+    float g_over;
+
+    if (!st->active) {
+        if (overdrive_level != 0) {
+            *overdrive_level = 0.0f;
+        }
+        if (swr_level != 0) {
+            *swr_level = 0.0f;
+        }
+        if (ext_level != 0) {
+            *ext_level = 0.0f;
+        }
+        return 0.0f;
     }
 
-    /* 0.5 dB per step, 0 = unity gain (no limitation). */
-    level = -40.0f * log10f((float)gain_q15 / 32768.0f);
-    if (level <= 0.0f) {
-        return 0u;
+    g_limit = (st->g_level < st->fast_clamp) ? st->g_level : st->fast_clamp;
+    if (st->g_fast < g_limit) {
+        g_limit = st->g_fast;
     }
-    if (level >= 100.0f) {
-        return 100u;
+    if (!(g_limit > 0.0f)) {
+        od = 25.0f;
+    } else {
+        g_over = g_limit;
+        if (g_over > 1.0f) {
+            g_over = 1.0f;
+        }
+        od = alc_level_from_factor(g_over);
     }
-    return (uint8_t)(level);
+
+    if (st->p_pred > st->target_w && st->p_pred > 0.0f &&
+        st->target_w > 0.0f) {
+        od += alc_level_from_factor(sqrtf(st->target_w / st->p_pred));
+        if (od > 25.0f) {
+            od = 25.0f;
+        }
+    }
+
+    if (!st->tune) {
+        swr = alc_level_from_factor(st->swr_clamp);
+        ext = alc_level_from_factor(st->ext_alc);
+    }
+
+    total = (od > swr) ? od : swr;
+    if (ext > total) {
+        total = ext;
+    }
+
+    if (overdrive_level != 0) {
+        *overdrive_level = od;
+    }
+    if (swr_level != 0) {
+        *swr_level = swr;
+    }
+    if (ext_level != 0) {
+        *ext_level = ext;
+    }
+    return total;
 }
 
 /* Pure function: safe to call outside the IRQ lock. */
@@ -496,91 +641,111 @@ static void alc_k_ref_track(float k_inst) {
     }
 }
 
-/* Slow feed-forward gain target: sqrt(MAX/K) with K the avg estimate bounded
- * ±APP_ALC_K_DRIFT_RATIO (3 dB) around the band's corrected ramp estimate,
- * clamped to [APP_ALC_G_SLOW_MIN, 1]. */
-static float alc_g_slow_target(float k_mod) {
+/* K used by the feed-forward model: the avg estimate bounded ±3 dB around the
+ * band's corrected ramp estimate. */
+static float alc_k_used(void) {
     float k_used = s_k.k_est;
-    float g;
+    float anchor = alc_k_ramp_anchor(s_band_state.band_index);
 
-    if (k_mod <= 0.0f || !(k_used > 0.0f)) {
-        return 1.0f;
-    }
-    {
-        float anchor = alc_k_ramp_anchor(s_band_state.band_index);
+    if (anchor > 0.0f) {
+        float k_lo = anchor / APP_ALC_K_DRIFT_RATIO;
+        float k_hi = anchor * APP_ALC_K_DRIFT_RATIO;
 
-        if (anchor > 0.0f) {
-            float k_lo = anchor / APP_ALC_K_DRIFT_RATIO;
-            float k_hi = anchor * APP_ALC_K_DRIFT_RATIO;
-
-            if (k_used < k_lo) {
-                k_used = k_lo;
-            } else if (k_used > k_hi) {
-                k_used = k_hi;
-            }
+        if (k_used < k_lo) {
+            k_used = k_lo;
+        } else if (k_used > k_hi) {
+            k_used = k_hi;
         }
+    }
+    return k_used;
+}
+
+/* Calibration baseline: sqrt(MAX/K) with the bounded K estimate, clamped between
+ * the lower drive floor and the explicit headroom above unity. */
+static float alc_g_cal_target(void) {
+    float k_used = alc_k_used();
+    float g;
+    float g_max = Sdr_Db2Lin(APP_ALC_G_CAL_MAX_DB);
+
+    if (!(k_used > 0.0f)) {
+        return 1.0f;
     }
     g = sqrtf(BOARD_TX_MAX_POWER_W / k_used);
     if (!s_k.k_valid) {
-        g *= powf(10.0f, -0.05f * APP_ALC_COLD_BACKOFF_DB);
+        g *= Sdr_Db2Lin(-APP_ALC_COLD_BACKOFF_DB);
     }
-    if (!(g > APP_ALC_G_SLOW_MIN)) {
-        g = APP_ALC_G_SLOW_MIN;
-    } else if (g > 1.0f) {
-        g = 1.0f;
+    if (!(g > APP_ALC_G_CAL_MIN)) {
+        g = APP_ALC_G_CAL_MIN;
+    } else if (g > g_max) {
+        g = g_max;
     }
     return g;
 }
 
-static int32_t alc_total_gain(void) {
-    int32_t gain;
-    uint8_t layer;
+/* Minimum of the relative limiter layers (calibration independent) and the
+ * layer that produced it. The tune modes ignore SWR and external ALC. */
+static float alc_base_limiter(uint8_t *layer_out) {
+    float   g = 1.0f;
+    float   layer_g;
+    uint8_t layer = APP_ALC_LAYER_NONE;
 
-    if (s_bypass) {
-        return APP_ALC_Q15_ONE;
+    if (s_layers.g_level < g) {
+        g     = s_layers.g_level;
+        layer = APP_ALC_LAYER_LEVEL;
     }
-
-    gain  = APP_ALC_Q15_ONE;
-    layer = APP_ALC_LAYER_NONE;
-    /* All layers are absolute gain limits, not multipliers: they never stack.
-     * Track which layer produced the result for diagnostics. */
-    if (s_layers.g_slow_q15 < gain) {
-        gain  = s_layers.g_slow_q15;
-        layer = APP_ALC_LAYER_SLOW;
-    }
-    if (s_layers.g_fast_q15 < gain) {
-        gain  = s_layers.g_fast_q15;
-        layer = APP_ALC_LAYER_FAST;
-    }
-    if (s_layers.fast_clamp_q15 < gain) {
-        gain  = s_layers.fast_clamp_q15;
+    layer_g = (float)s_layers.fast_clamp_q15 / (float)APP_ALC_Q15_ONE;
+    if (layer_g < g) {
+        g     = layer_g;
         layer = APP_ALC_LAYER_FAST_CLAMP;
     }
     /* The SWR clamp is skipped during a tune mode (ATU/SWR scan): a mismatched
      * network is the normal starting point and would otherwise strangle the tune
      * carrier. */
-    if (!s_tune.active && s_layers.swr_clamp_q15 < gain) {
-        gain  = s_layers.swr_clamp_q15;
-        layer = APP_ALC_LAYER_SWR_CLAMP;
+    if (!s_tune.active) {
+        layer_g = (float)s_layers.swr_clamp_q15 / (float)APP_ALC_Q15_ONE;
+        if (layer_g < g) {
+            g     = layer_g;
+            layer = APP_ALC_LAYER_SWR_CLAMP;
+        }
     }
     /* The external ALC line is a power-backoff command from the amplifier (a
      * lower voltage asks for more attenuation). Skipped during a tune mode, like
      * the SWR clamp: the tune carrier must ignore it. */
 #if APP_ALC_EXT_ALC_ENABLE
-    if (!s_tune.active && s_layers.ext_alc_q15 < gain) {
-        gain  = s_layers.ext_alc_q15;
-        layer = APP_ALC_LAYER_EXT;
+    if (!s_tune.active) {
+        layer_g = (float)s_layers.ext_alc_q15 / (float)APP_ALC_Q15_ONE;
+        if (layer_g < g) {
+            g     = layer_g;
+            layer = APP_ALC_LAYER_EXT;
+        }
     }
 #endif
-    s_layers.active_layer = layer;
-
-    gain = (int32_t)((float)gain * s_tx_ramp.tx_ramp);
-    if (gain < 0) {
-        gain = 0;
-    } else if (gain > APP_ALC_Q15_ONE) {
-        gain = APP_ALC_Q15_ONE;
+    if (layer_out != 0) {
+        *layer_out = layer;
     }
-    return gain;
+    return g;
+}
+
+static void alc_reset_tx_delay_locked(void) {
+    for (uint32_t idx = 0u; idx < APP_ALC_LOOKAHEAD_SAMPLES; idx++) {
+        s_tx_f.i[idx] = 0.0f;
+        s_tx_f.q[idx] = 0.0f;
+    }
+    s_tx_f.pos = 0u;
+}
+
+static void alc_reset_tx_fast_locked(void) {
+    s_tx_f.g_smooth = 1.0f;
+    s_layers.g_fast = 1.0f;
+}
+
+static void alc_reset_tx_stream_locked(void) {
+    alc_reset_tx_delay_locked();
+    alc_reset_tx_fast_locked();
+}
+
+static void alc_reset_level_locked(void) {
+    s_layers.g_level = 1.0f;
 }
 
 static void tune_enter(AlcTuneOwner owner, float power_w) {
@@ -595,6 +760,7 @@ static void tune_enter(AlcTuneOwner owner, float power_w) {
     s_setpoint.k_mod      = k_mod;
     s_tune.owner          = owner;
     s_tune.active         = true;
+    alc_reset_level_locked();
     alc_k_window_reset();
 }
 
@@ -603,14 +769,8 @@ static void tune_leave(void) {
     s_setpoint.k_mod    = s_tune.saved_k_mod;
     s_tune.owner        = ALC_TUNE_NONE;
     s_tune.active       = false;
+    alc_reset_level_locked();
     alc_k_window_reset();
-}
-
-static void tune_apply_gain_locked(void) {
-    int32_t gain = alc_total_gain();
-
-    s_layers.gain_q15 = (uint32_t)gain;
-    Drv_Fpga_SetTxGainQ15(gain);
 }
 
 /* Modes whose TX envelope is known constant, so the ramp applicability test can
@@ -781,13 +941,27 @@ static void alc_ramp_probe_finalize(void) {
 void App_Alc_Init(void) {
     s_setpoint.limit_mw     = 0u;
     s_setpoint.k_mod        = 0.0f;
-    s_layers.g_slow_q15     = APP_ALC_Q15_ONE;
-    s_layers.g_fast_q15     = APP_ALC_Q15_ONE;
+    s_layers.g_cal          = 1.0f;
+    s_layers.g_level        = 1.0f;
+    s_layers.g_fast         = 1.0f;
     s_layers.fast_clamp_q15 = APP_ALC_Q15_ONE;
     s_layers.swr_clamp_q15  = APP_ALC_Q15_ONE;
     s_layers.ext_alc_q15    = APP_ALC_Q15_ONE;
+    s_layers.gain_rel_q15   = APP_ALC_Q15_ONE;
     s_layers.gain_q15       = 0u;
     s_layers.active_layer   = APP_ALC_LAYER_NONE;
+    s_tx_f.fast_attack_alpha =
+        1.0f - expf(-1.0f / APP_ALC_G_FAST_ATTACK_SAMPLES);
+    s_tx_f.fast_release_alpha =
+        1.0f - expf(-1.0f / APP_ALC_G_FAST_RELEASE_SAMPLES);
+    s_tx_f.g_cal_max = Sdr_Db2Lin(APP_ALC_G_CAL_MAX_DB);
+    s_tx_f.level_attack_alpha =
+        1.0f - expf(-APP_ALC_SCAN_DT_S / APP_ALC_G_LEVEL_ATTACK_TAU_S);
+    s_tx_f.level_release_alpha =
+        1.0f - expf(-APP_ALC_SCAN_DT_S / APP_ALC_G_LEVEL_RELEASE_TAU_S);
+    s_tx_f.level_release_silence_alpha =
+        1.0f - expf(-APP_ALC_SCAN_DT_S / APP_ALC_G_LEVEL_SILENCE_TAU_S);
+    alc_reset_tx_stream_locked();
     s_k.k_est               = APP_ALC_K_SEED;
     s_k.k_inst              = 0.0f;
     s_k.k_ref               = APP_ALC_K_SEED;
@@ -802,6 +976,7 @@ void App_Alc_Init(void) {
     s_delay.pos             = 0u;
     s_measure.p_pred        = 0.0f;
     s_measure.iq_pow_pk     = 0.0f;
+    s_measure.drive_pow_pk  = 0.0f;
     s_measure.fwd_pep_w     = 0.0f;
     s_measure.fwd_avg_w     = 0.0f;
     s_measure.fwd_peak_w    = 0.0f;
@@ -815,6 +990,7 @@ void App_Alc_Init(void) {
     s_tx_ramp.pos            = 0u;
     s_tx_ramp.steps          = APP_ALC_TX_RAMP_STEPS_LONG;
     s_bypass                 = false;
+    s_tx_active              = false;
     s_tx_const_env           = false;
     alc_ramp_probe_reset(false);
     s_ramp.active            = false;
@@ -839,14 +1015,11 @@ void App_Alc_Init(void) {
         s_band_k[idx].k_est        = 0.0f;
         s_band_k[idx].k_est_valid  = false;
     }
-
-    Drv_Fpga_SetTxGainQ15(0);
 }
 
 void App_Alc_SetPowerLimit(float txpwr_w) {
     float    k_mod = 0.0f;
     uint32_t irq;
-    int32_t  gain;
 
     if (s_bypass) {
         return;
@@ -872,9 +1045,9 @@ void App_Alc_SetPowerLimit(float txpwr_w) {
     s_setpoint.k_mod    = k_mod;
 
     if (txpwr_w <= 0.0f) {
-        /* No power requested: silence the output but keep the learned transfer
-         * K and the trim/clamps, so a re-enable does not restart open-loop. K is
-         * not updated while the setpoint is 0 (the k_mod > 0 gate). */
+        /* No power requested: the float stage mutes the output but keeps the
+         * learned transfer K, g_cal, g_level and the clamps, so a re-enable does
+         * not restart open-loop. K is not updated while the setpoint is 0. */
         s_layers.gain_q15        = 0u;
         s_measure.p_pred         = 0.0f;
         s_measure.fwd_pep_w      = 0.0f;
@@ -883,14 +1056,8 @@ void App_Alc_SetPowerLimit(float txpwr_w) {
         s_tx_ramp.tx_ramp        = 1.0f;
         s_tx_ramp.tx_ramp_active = false;
         s_tx_ramp.armed          = false;
-        Drv_Fpga_SetTxGainQ15(0);
-        Bsp_Irq_Restore(irq);
-        return;
+        alc_reset_tx_delay_locked();
     }
-
-    gain              = alc_total_gain();
-    s_layers.gain_q15 = (uint32_t)gain;
-    Drv_Fpga_SetTxGainQ15(gain);
     Bsp_Irq_Restore(irq);
 }
 
@@ -926,6 +1093,45 @@ static float alc_k_block_weight(float k_inst, float out_peak_w, float k_ref) {
     return w_p * w_k;
 }
 
+static void alc_level_update(float fwd_avg_w, uint32_t limit_mw) {
+    float g = s_layers.g_level;
+
+    /* Keep the working point across RX gaps; inside TX silence still lets the
+     * slow limiter release. */
+    if (!s_tx_active) {
+        return;
+    }
+
+    if (limit_mw == 0u) {
+        g += s_tx_f.level_release_alpha * (1.0f - g);
+    } else {
+        float limit_w = (float)limit_mw * 0.001f;
+        float rel_alpha = (fwd_avg_w <
+                           limit_w * APP_ALC_G_LEVEL_SILENCE_FRAC)
+                              ? s_tx_f.level_release_silence_alpha
+                              : s_tx_f.level_release_alpha;
+
+        if (fwd_avg_w > limit_w * (1.0f + APP_ALC_G_LEVEL_HYST)) {
+            float target = g * sqrtf(limit_w / fwd_avg_w);
+
+            if (target > 1.0f) {
+                target = 1.0f;
+            }
+            if (target < g) {
+                g += s_tx_f.level_attack_alpha * (target - g);
+            }
+        } else if (fwd_avg_w < limit_w * (1.0f - APP_ALC_G_LEVEL_HYST)) {
+            g += rel_alpha * (1.0f - g);
+        }
+    }
+    if (!(g > APP_ALC_G_LEVEL_MIN)) {
+        g = APP_ALC_G_LEVEL_MIN;
+    } else if (g > 1.0f) {
+        g = 1.0f;
+    }
+    s_layers.g_level = g;
+}
+
 void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
                     float ref_fast_w, float ref_avg_w, uint16_t ext_alc_raw) {
     uint32_t fwd_peak_mw;
@@ -935,11 +1141,11 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
     uint32_t ext_raw;
     float    ext_corr;
 #endif
-    int32_t  gain;
 
     if (s_bypass) {
-        s_layers.gain_q15 = (uint32_t)APP_ALC_Q15_ONE;
-        Drv_Fpga_SetTxGainQ15(APP_ALC_Q15_ONE);
+        s_layers.gain_q15       = (uint32_t)APP_ALC_Q15_ONE;
+        s_layers.gain_rel_q15   = APP_ALC_Q15_ONE;
+        s_layers.active_layer   = APP_ALC_LAYER_NONE;
         return;
     }
 
@@ -962,8 +1168,9 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
 #endif
 
     if (s_setpoint.limit_mw == 0u) {
-        /* Output stays silent, but K and the clamps are kept so a re-enable does
-         * not restart open-loop. */
+        /* Output stays silent, but K, g_cal, g_level and the clamps are kept so
+         * a re-enable does not restart open-loop. g_level keeps releasing. */
+        alc_level_update(0.0f, 0u);
         s_measure.p_pred         = 0.0f;
         s_measure.fwd_pep_w      = 0.0f;
         s_measure.fwd_avg_w      = 0.0f;
@@ -973,7 +1180,7 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
         s_tx_ramp.armed          = false;
         s_layers.active_layer    = APP_ALC_LAYER_NONE;
         s_layers.gain_q15        = 0u;
-        Drv_Fpga_SetTxGainQ15(0);
+        s_layers.gain_rel_q15    = 0;
         return;
     }
 
@@ -1019,7 +1226,7 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
                 (uint32_t)(((uint64_t)fast_limit_mw << 16) / fwd_peak_mw);
             int32_t corr   = (int32_t)isqrt_u32(ratio_q16) << 7;
             int32_t target =
-                (int32_t)(((int64_t)s_layers.gain_q15 * corr) >> 15);
+                (int32_t)(((int64_t)s_layers.gain_rel_q15 * corr) >> 15);
 
             s_layers.fast_clamp_q15 = alc_attack(s_layers.fast_clamp_q15, target);
             s_counters.fast_hold    = APP_ALC_FAST_HOLD_SCANS;
@@ -1040,8 +1247,8 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
      * average, not the measured forward power: a forward-power release condition
      * would deadlock while the clamp holds the output down. */
     if (s_tune.active) {
-        /* Tune mode: the SWR clamp layer is disabled (alc_total_gain skips it);
-         * leave its state untouched so it is not wound down by a mismatch. */
+        /* Tune mode: the SWR clamp layer is disabled (alc_base_limiter skips
+         * it); leave its state untouched so it is not wound down by a mismatch. */
     } else if (ref_fast_mw > APP_ALC_SWR_REF_LIMIT_MW) {
         s_counters.swr_hold = APP_ALC_SWR_HOLD_SCANS;
         if (s_counters.swr_attack_cooldown != 0u) {
@@ -1052,7 +1259,7 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
                                             ref_fast_mw);
             int32_t corr   = (int32_t)isqrt_u32(ratio_q16) << 7;
             int32_t target =
-                (int32_t)(((int64_t)s_layers.gain_q15 * corr) >> 15);
+                (int32_t)(((int64_t)s_layers.gain_rel_q15 * corr) >> 15);
 
             s_layers.swr_clamp_q15        = alc_attack(s_layers.swr_clamp_q15,
                                                        target);
@@ -1069,15 +1276,14 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
         }
     }
 
-    if (s_layers.g_slow_q15 < APP_ALC_Q15_ONE) {
+    alc_level_update(fwd_avg_w, s_setpoint.limit_mw);
+
+    if (s_layers.g_level < 1.0f) {
         s_counters.slow_blocks++;
     }
-    if (s_layers.g_fast_q15 < APP_ALC_Q15_ONE) {
+    if (s_layers.g_fast < 1.0f) {
         s_counters.fast_blocks++;
     }
-
-    gain              = alc_total_gain();
-    s_layers.gain_q15 = (uint32_t)gain;
 
     /* Soft-start ramp probe: the gain ramp only excites the PA. The probe
      * buffers the drive and forward amplitudes over the ramp and a tail of
@@ -1086,11 +1292,9 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
     if (s_ramp.active && !s_tune.active) {
         s_ramp.elapsed++;
 
-        if (s_measure.iq_pow_pk > 0.0f &&
+        if (s_measure.drive_pow_pk > 0.0f &&
             s_ramp.count < s_tx_ramp.steps + APP_ALC_RAMP_TAIL_SCANS) {
-            float    k_mod    = s_setpoint.k_mod;
-            float    gain_amp = (float)s_layers.gain_q15 / (float)APP_ALC_Q15_ONE;
-            float    a_drive  = sqrtf(s_measure.iq_pow_pk * k_mod * k_mod) * gain_amp;
+            float    a_drive  = sqrtf(s_measure.drive_pow_pk);
             bool     fwd_ok   = (fwd_peak_w >= APP_ALC_K_MIN_FWD_W);
             uint32_t k        = s_ramp.count;
 
@@ -1120,8 +1324,6 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
             alc_ramp_probe_finalize();
         }
     }
-
-    Drv_Fpga_SetTxGainQ15(gain);
 }
 
 void App_Alc_NotifyTxStart(void) {
@@ -1131,9 +1333,10 @@ void App_Alc_NotifyTxStart(void) {
     bool          cw        = alc_ramp_mode_cw(mode);
 
     irq = Bsp_Irq_Save();
+    s_tx_active = true;
     if (s_bypass) {
-        s_layers.gain_q15 = (uint32_t)APP_ALC_Q15_ONE;
-        Drv_Fpga_SetTxGainQ15(APP_ALC_Q15_ONE);
+        s_layers.gain_q15     = (uint32_t)APP_ALC_Q15_ONE;
+        s_layers.gain_rel_q15 = APP_ALC_Q15_ONE;
         Bsp_Irq_Restore(irq);
         return;
     }
@@ -1145,7 +1348,7 @@ void App_Alc_NotifyTxStart(void) {
      *
      * The ramp does not start here: the output is silent for the switch settle,
      * so it is armed by the first block that actually carries drive (see
-     * App_Alc_GetOutputScale), keeping the 0 -> 1 ramp aligned with the signal. */
+     * App_Alc_ProcessTxBlock), keeping the 0 -> 1 ramp aligned with the signal. */
     s_tx_ramp.steps          = (s_k.k_valid && cw) ? APP_ALC_TX_RAMP_STEPS_SHORT
                                                    : APP_ALC_TX_RAMP_STEPS_LONG;
     s_tx_ramp.tx_ramp        = 0.0f;
@@ -1159,15 +1362,17 @@ void App_Alc_NotifyTxStart(void) {
      * its estimate is contaminated by the keying envelope and is not published
      * (see the publish gate in alc_ramp_probe_finalize). */
     alc_ramp_probe_reset(const_env);
-    /* Apply the recalled band's slow trim at once so the soft-start ramp starts
-     * from the correct working point (no post-ramp jump on a band change). */
-    s_layers.g_slow_q15 = (int32_t)(alc_g_slow_target(s_setpoint.k_mod) *
-                                    (float)APP_ALC_Q15_ONE + 0.5f);
+    /* Apply the recalled band's calibration at once so the soft-start ramp starts
+     * from the correct working point (no post-ramp jump on a band change). The
+     * look-ahead line is flushed, but the fast limiter keeps its last working
+     * point across key-down. */
+    s_layers.g_cal = alc_g_cal_target();
+    alc_reset_tx_delay_locked();
     s_counters.fast_hold           = 0u;
     s_counters.swr_hold            = 0u;
     s_counters.swr_attack_cooldown = 0u;
     s_layers.gain_q15              = 0u;
-    Drv_Fpga_SetTxGainQ15(0);
+    s_layers.gain_rel_q15          = 0;
     Bsp_Irq_Restore(irq);
 }
 
@@ -1175,6 +1380,7 @@ void App_Alc_NotifyTxStop(void) {
     uint32_t irq;
 
     irq = Bsp_Irq_Save();
+    s_tx_active = false;
     if (s_ramp.active) {
         alc_ramp_probe_finalize();
     }
@@ -1201,9 +1407,6 @@ void App_Alc_SetAtuActive(bool active) {
         }
     }
 
-    if (changed) {
-        tune_apply_gain_locked();
-    }
     Bsp_Irq_Restore(irq);
 }
 
@@ -1223,9 +1426,6 @@ void App_Alc_SetSwrScanActive(bool active) {
         }
     }
 
-    if (changed) {
-        tune_apply_gain_locked();
-    }
     Bsp_Irq_Restore(irq);
 }
 
@@ -1243,12 +1443,14 @@ void App_Alc_SetBypass(bool on) {
 
     s_bypass = on;
     if (on) {
-        s_layers.gain_q15 = (uint32_t)APP_ALC_Q15_ONE;
-        Drv_Fpga_SetTxGainQ15(APP_ALC_Q15_ONE);
+        s_layers.gain_q15     = (uint32_t)APP_ALC_Q15_ONE;
+        s_layers.gain_rel_q15 = APP_ALC_Q15_ONE;
+        alc_reset_tx_delay_locked();
     } else {
-        /* Drop any attenuation a previous transmission left in the clamps so
+        /* Drop any attenuation a previous transmission left in the limiters so
          * normal operation restarts from a clean state. */
-        s_layers.g_fast_q15     = APP_ALC_Q15_ONE;
+        alc_reset_level_locked();
+        alc_reset_tx_stream_locked();
         s_layers.fast_clamp_q15 = APP_ALC_Q15_ONE;
         s_layers.swr_clamp_q15  = APP_ALC_Q15_ONE;
         s_layers.ext_alc_q15    = APP_ALC_Q15_ONE;
@@ -1258,7 +1460,6 @@ void App_Alc_SetBypass(bool on) {
 
 void App_Alc_NotifyFrequency(uint32_t freq_hz) {
     uint32_t irq;
-    int32_t  gain;
     uint8_t  band = alc_band_from_freq(freq_hz);
 
     irq = Bsp_Irq_Save();
@@ -1290,13 +1491,11 @@ void App_Alc_NotifyFrequency(uint32_t freq_hz) {
     s_counters.fast_hold           = 0u;
     s_counters.swr_hold            = 0u;
     s_counters.swr_attack_cooldown = 0u;
+    s_layers.gain_rel_q15          = APP_ALC_Q15_ONE;
+    s_layers.gain_q15              = (uint32_t)APP_ALC_Q15_ONE;
+    alc_reset_level_locked();
+    alc_reset_tx_stream_locked();
     alc_k_window_reset();
-
-    if (s_setpoint.limit_mw != 0u) {
-        gain              = alc_total_gain();
-        s_layers.gain_q15 = (uint32_t)gain;
-        Drv_Fpga_SetTxGainQ15(gain);
-    }
     Bsp_Irq_Restore(irq);
 }
 
@@ -1332,58 +1531,190 @@ float App_Alc_ResetLevelDb(void) {
     return level;
 }
 
-float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
+static float alc_g_fast_req(float iq_pow, float p_thresh) {
+    if (!(p_thresh > 0.0f) || iq_pow <= APP_ALC_MIN_IQ_POW ||
+        iq_pow <= p_thresh) {
+        return 1.0f;
+    }
+    return sqrtf(p_thresh / iq_pow);
+}
+
+void App_Alc_ResetTxStream(void) {
+    uint32_t irq = Bsp_Irq_Save();
+
+    alc_reset_tx_delay_locked();
+    Bsp_Irq_Restore(irq);
+}
+
+void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
     float    peak_sq = 0.0f;
-    float    sum_sq  = 0.0f;
+    float    sum_sq = 0.0f;
+    float    pred_sum_sq = 0.0f;
+    float    pred_peak_sq = 0.0f;
+    float    out_gain_sum = 0.0f;
+    float    out_rel_sum = 0.0f;
     float    count_f;
     float    dt;
     float    iq_pow_pk;
     float    iq_pow_avg_blk;
     float    alpha;
     float    k_mod;
-    float    gain;
+    float    target_w;
+    float    g_cal;
+    float    base_layers;
+    float    g_base_rel;
+    float    tx_ramp;
+    float    out_base;
+    float    p_thresh = 0.0f;
+    float    k_used;
+    float    fwd;
+    float    k_ref;
     float    pred_pow_blk;
     float    pred_pow_dly;
-    float    target_w;
-    float    fwd;
-    float    g_slow;
-    float    g_fast;
     float    p_pred;
-    float    k_ref;
+    float    g_fast_min = 1.0f;
+    uint8_t  base_layer;
+    uint8_t  active_layer;
     uint32_t idx;
 
+    if (i == 0 || q == 0 || count == 0u) {
+        return;
+    }
     if (s_bypass) {
-        return 1.0f;
+        return;
     }
 
-    if (i == 0 || q == 0 || count == 0u) {
-        return s_setpoint.k_mod * s_band_state.level_scale;
+    k_mod = s_setpoint.k_mod;
+    if (s_setpoint.limit_mw == 0u || !(k_mod > 0.0f)) {
+        alc_reset_tx_delay_locked();
+        for (idx = 0u; idx < count; ++idx) {
+            i[idx] = 0.0f;
+            q[idx] = 0.0f;
+        }
+        s_measure.iq_pow_pk     = 0.0f;
+        s_measure.drive_pow_pk  = 0.0f;
+        s_measure.p_pred        = 0.0f;
+        return;
+    }
+
+    count_f = (float)count;
+    dt      = count_f / (float)BOARD_AUDIO_SAMPLE_RATE_HZ;
+
+    g_cal = s_layers.g_cal;
+    if (!s_tx_ramp.tx_ramp_active) {
+        float target = alc_g_cal_target();
+        float g_step = 1.0f +
+            APP_ALC_G_CAL_SLEW_DB_PER_S * dt * 0.11512925f;
+
+        if (target > g_cal * g_step) {
+            target = g_cal * g_step;
+        } else if (target < g_cal / g_step) {
+            target = g_cal / g_step;
+        }
+        if (!(target > APP_ALC_G_CAL_MIN)) {
+            target = APP_ALC_G_CAL_MIN;
+        } else if (target > s_tx_f.g_cal_max) {
+            target = s_tx_f.g_cal_max;
+        }
+        g_cal          = target;
+        s_layers.g_cal = g_cal;
+    }
+
+    base_layers = alc_base_limiter(&base_layer);
+    tx_ramp     = s_tx_ramp.tx_ramp;
+    g_base_rel  = base_layers * tx_ramp;
+    out_base    = k_mod * s_band_state.level_scale * g_cal;
+    target_w    = (float)s_setpoint.limit_mw * 0.001f;
+    k_used      = alc_k_used();
+    if (k_used > 0.0f && target_w > 0.0f) {
+        float denom = k_used * k_mod * k_mod * g_cal * g_cal;
+
+        if (denom > 0.0f) {
+            p_thresh = APP_ALC_FF_LIMIT_RATIO * target_w / denom;
+        }
     }
 
     for (idx = 0u; idx < count; ++idx) {
-        float ii = i[idx];
-        float qq = q[idx];
-        float p  = ii * ii + qq * qq;
+        float xi = i[idx];
+        float xq = q[idx];
+        float p_new = xi * xi + xq * xq;
+        float g_req_new = alc_g_fast_req(p_new, p_thresh);
+        float di;
+        float dq;
+        float p_del;
+        float g_req_del;
+        float g_fast_eff;
+        float g_rel;
+        float g_total;
 
-        if (p > peak_sq) {
-            peak_sq = p;
+        if (g_req_new < s_tx_f.g_smooth) {
+            s_tx_f.g_smooth += s_tx_f.fast_attack_alpha *
+                               (g_req_new - s_tx_f.g_smooth);
+        } else {
+            s_tx_f.g_smooth += s_tx_f.fast_release_alpha *
+                               (g_req_new - s_tx_f.g_smooth);
         }
-        sum_sq += p;
+        if (!(s_tx_f.g_smooth > 0.0f)) {
+            s_tx_f.g_smooth = 0.0f;
+        } else if (s_tx_f.g_smooth > 1.0f) {
+            s_tx_f.g_smooth = 1.0f;
+        }
+
+        di = s_tx_f.i[s_tx_f.pos];
+        dq = s_tx_f.q[s_tx_f.pos];
+        s_tx_f.i[s_tx_f.pos] = xi;
+        s_tx_f.q[s_tx_f.pos] = xq;
+        s_tx_f.pos++;
+        if (s_tx_f.pos >= APP_ALC_LOOKAHEAD_SAMPLES) {
+            s_tx_f.pos = 0u;
+        }
+
+        p_del = di * di + dq * dq;
+        if (p_del > peak_sq) {
+            peak_sq = p_del;
+        }
+        sum_sq += p_del;
+
+        g_req_del = alc_g_fast_req(p_del, p_thresh);
+        g_fast_eff = s_tx_f.g_smooth;
+        if (g_req_del < g_fast_eff) {
+            g_fast_eff = g_req_del;
+        }
+        if (g_fast_eff < g_fast_min) {
+            g_fast_min = g_fast_eff;
+        }
+        g_rel = g_fast_eff;
+        if (g_base_rel < g_rel) {
+            g_rel = g_base_rel;
+        }
+        g_total = g_cal * g_rel;
+
+        i[idx] = di * out_base * g_rel;
+        q[idx] = dq * out_base * g_rel;
+
+        {
+            float p_pred_out = p_del * g_total * g_total;
+
+            pred_sum_sq += p_pred_out;
+            if (p_pred_out > pred_peak_sq) {
+                pred_peak_sq = p_pred_out;
+            }
+        }
+        out_gain_sum += g_total;
+        out_rel_sum  += g_rel;
     }
 
-    /* Everything below works in the power domain: iq_pow_pk is the block peak
-     * power and iq_pow_avg_blk the block mean power, both read straight from
-     * the IQ sums (i*i + q*q) with no sqrt. */
-    count_f        = (float)count;
+    /* Everything below works in the power domain: iq_pow_pk is the emitted block
+     * peak power and iq_pow_avg_blk its mean power, both read straight from the
+     * delayed IQ sums (i*i + q*q) with no sqrt. */
     iq_pow_pk      = peak_sq;
     iq_pow_avg_blk = sum_sq / count_f;
-    dt             = count_f / (float)BOARD_AUDIO_SAMPLE_RATE_HZ;
-    s_measure.iq_pow_pk = iq_pow_pk;
+    s_measure.iq_pow_pk    = iq_pow_pk;
+    s_measure.drive_pow_pk = k_mod * k_mod * pred_peak_sq;
 
-    /* Arm the soft-start ramp on the first block that carries drive. It is not
-     * started at TX entry any more: the settle window publishes zeros, and the
-     * ramp must line up with the signal, not run before it. */
-    if (!s_tx_ramp.armed && iq_pow_pk > 0.0f) {
+    /* Arm the soft-start ramp on the first emitted block that carries drive, as
+     * the look-ahead line holds one block before the signal reaches the output. */
+    if (!s_tx_ramp.armed && peak_sq > 0.0f) {
         s_tx_ramp.armed          = true;
         s_tx_ramp.tx_ramp_active = true;
         s_tx_ramp.pos            = 0u;
@@ -1391,21 +1722,16 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
 
     alpha = 1.0f - expf(-dt / BOARD_TX_AVG_TAU_S);
     s_measure.iq_pow_avg += alpha * (iq_pow_avg_blk - s_measure.iq_pow_avg);
+    s_measure.gain_avg +=
+        alpha * ((out_gain_sum / count_f) - s_measure.gain_avg);
 
-    /* Applied gain, averaged for diagnostics only; K uses the instantaneous
-     * gain including the soft-start ramp (alc_total_gain). */
-    gain = (float)s_layers.gain_q15 / (float)APP_ALC_Q15_ONE;
-    s_measure.gain_avg += alpha * (gain - s_measure.gain_avg);
-
-    k_mod    = s_setpoint.k_mod;
-    target_w = (float)s_setpoint.limit_mw * 0.001f;
-    fwd      = s_measure.fwd_avg_w;
+    fwd = s_measure.fwd_avg_w;
 
     /* Predicted output power for this block, K excluded. Average the product
      * (block power * k_mod^2 * gain^2), not the factors: a product of averages
      * would be held up on a keying gap by the slow trim raising gain while the
-     * input falls. The soft-start ramp is inside gain_q15. */
-    pred_pow_blk  = iq_pow_avg_blk * k_mod * k_mod * gain * gain;
+     * input falls. The soft-start ramp and calibration are inside gain. */
+    pred_pow_blk = k_mod * k_mod * (pred_sum_sq / count_f);
     s_measure.pred_pow_avg += alpha * (pred_pow_blk - s_measure.pred_pow_avg);
 
     pred_pow_dly = s_delay.pow[s_delay.pos];
@@ -1430,7 +1756,7 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
     if (!s_tune.active && k_mod > 0.0f && pred_pow_dly > 0.0f &&
         s_k.k_settle == 0u && fwd >= APP_ALC_K_MIN_FWD_W) {
         float k_inst   = fwd / pred_pow_dly;
-        float pred_pk  = iq_pow_pk * k_mod * k_mod * gain * gain;
+        float pred_pk  = k_mod * k_mod * pred_peak_sq;
         float out_peak = s_tx_const_env
                              ? s_measure.fwd_peak_w
                              : k_ref * pred_pk;
@@ -1456,74 +1782,67 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
         }
     }
 
-    /* g_slow is the residual trim (calibration error, temperature), independent of
-     * setpoint and input level: a transfer above nominal is attenuated and a
-     * lower one is boosted up to the cap. g_fast caps the instantaneous block
-     * peak at APP_ALC_FF_LIMIT_RATIO of the setpoint through the same model. Both
-     * are frozen while the soft-start ramp runs. */
-    if (!s_tx_ramp.tx_ramp_active) {
-        g_slow = alc_g_slow_target(k_mod);
-        g_fast = 1.0f;
-        if (s_k.k_est > 0.0f && k_mod > 0.0f) {
-            if (iq_pow_pk > APP_ALC_MIN_IQ_POW && target_w > 0.0f) {
-                float denom = s_k.k_est * iq_pow_pk * k_mod * k_mod;
-
-                if (denom > 0.0f) {
-                    g_fast = sqrtf(APP_ALC_FF_LIMIT_RATIO * target_w / denom);
-                }
-            }
-        }
-        /* Slew-limit the slow trim so a band recall or a large level correction
-         * does not step the applied gain (0.115129 = ln(10)/20 converts dB to a
-         * linear ratio). */
-        {
-            float g_step = 1.0f +
-                APP_ALC_G_SLOW_SLEW_DB_PER_S * dt * 0.11512925f;
-            float g_prev = (float)s_layers.g_slow_q15 / (float)APP_ALC_Q15_ONE;
-
-            if (g_slow > g_prev * g_step) {
-                g_slow = g_prev * g_step;
-            } else if (g_slow < g_prev / g_step) {
-                g_slow = g_prev / g_step;
-            }
-        }
-        if (!(g_fast > 0.0f)) {
-            g_fast = 0.0f;
-        } else if (g_fast > 1.0f) {
-            g_fast = 1.0f;
-        }
-        s_layers.g_slow_q15 = (int32_t)(g_slow * (float)APP_ALC_Q15_ONE + 0.5f);
-        s_layers.g_fast_q15 = (int32_t)(g_fast * (float)APP_ALC_Q15_ONE + 0.5f);
-    }
-
-    /* Predict the PEP for this block before it leaves for the FPGA. K is slow,
-     * iq_pow_pk is the instantaneous block peak power. */
+    /* Predict the PEP for the delayed block staged for the FPGA. */
     p_pred = 0.0f;
     if (s_k.k_est > 0.0f && k_mod > 0.0f && iq_pow_pk > APP_ALC_MIN_IQ_POW &&
         target_w > 0.0f) {
-        p_pred = s_k.k_est * iq_pow_pk * k_mod * k_mod * gain * gain;
+        p_pred = s_k.k_est * k_mod * k_mod * pred_peak_sq;
     }
     s_measure.p_pred = p_pred;
 
-    return k_mod * s_band_state.level_scale;
+    s_layers.g_fast = g_fast_min;
+    active_layer    = base_layer;
+    if (g_fast_min < base_layers) {
+        active_layer = APP_ALC_LAYER_FAST;
+    } else if (active_layer == APP_ALC_LAYER_NONE && g_cal < 1.0f) {
+        active_layer = APP_ALC_LAYER_SLOW;
+    }
+    s_layers.active_layer = active_layer;
+
+    {
+        float rel_avg = out_rel_sum / count_f;
+        float tot_avg = out_gain_sum / count_f;
+        int32_t rel_q15 = (int32_t)(rel_avg * (float)APP_ALC_Q15_ONE + 0.5f);
+
+        if (rel_q15 < 0) {
+            rel_q15 = 0;
+        } else if (rel_q15 > APP_ALC_Q15_ONE) {
+            rel_q15 = APP_ALC_Q15_ONE;
+        }
+        s_layers.gain_rel_q15 = rel_q15;
+        s_layers.gain_q15 = (uint32_t)(tot_avg * (float)APP_ALC_Q15_ONE + 0.5f);
+    }
 }
 
-uint8_t App_Alc_GetLevel(void) {
-    return alc_level_from_gain(s_layers.gain_q15);
+float App_Alc_GetLevel(void) {
+    uint32_t    irq;
+    AlcIndState st;
+
+    irq = Bsp_Irq_SaveLow();
+    alc_indicator_read_locked(&st);
+    Bsp_Irq_RestoreLow(irq);
+
+    return alc_indicator_calc(&st, 0, 0, 0);
 }
 
 void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
-    uint32_t irq;
+    uint32_t    irq;
+    AlcIndState ind;
+    float       od;
+    float       swr;
+    float       ext;
 
     if (out == 0) {
         return;
     }
 
     irq = Bsp_Irq_SaveLow();
+    alc_indicator_read_locked(&ind);
     out->limit_mw       = s_setpoint.limit_mw;
     out->k_mod          = s_setpoint.k_mod;
-    out->g_slow         = (float)s_layers.g_slow_q15 / (float)APP_ALC_Q15_ONE;
-    out->g_fast         = (float)s_layers.g_fast_q15 / (float)APP_ALC_Q15_ONE;
+    out->g_cal          = s_layers.g_cal;
+    out->g_level        = s_layers.g_level;
+    out->g_fast         = s_layers.g_fast;
     out->fast_clamp_q15 = s_layers.fast_clamp_q15;
     out->swr_clamp_q15  = s_layers.swr_clamp_q15;
     out->gain_q15       = (int32_t)s_layers.gain_q15;
@@ -1563,5 +1882,8 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
     Bsp_Irq_RestoreLow(irq);
 
     /* log10f is not cheap: keep it outside the IRQ-locked section. */
-    out->level = alc_level_from_gain((uint32_t)out->gain_q15);
+    out->level           = alc_indicator_calc(&ind, &od, &swr, &ext);
+    out->level_overdrive = od;
+    out->level_swr       = swr;
+    out->level_ext       = ext;
 }

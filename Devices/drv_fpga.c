@@ -269,16 +269,14 @@ static struct {
  * outside Tier A; the ISR only reads and emits them in I->Q order. Read and
  * write indices are kept separate: rd advances in the PE10 ISR, wr in
  * Drv_Fpga_TxWrite(). The ring is never filled completely, so rd == wr means
- * "no data" and an empty ring emits zeros. */
+ * "no data" and an empty ring emits zeros. The published samples already carry
+ * the ALC scale and are emitted unchanged. */
 static struct {
     int32_t           i[DRV_FPGA_TX_STAGING_SAMPLES];
     int32_t           q[DRV_FPGA_TX_STAGING_SAMPLES];
     volatile uint32_t rd;
     volatile uint32_t wr;
 } s_tx;
-
-/* TX output gain, Q15. Written by the ALC, read once per emitted sample. */
-static volatile int32_t s_tx_gain_q15 = 32768;
 
 /* --- low level bus primitives (no register literals) -------------------- */
 
@@ -620,10 +618,6 @@ static void fpga_reset_pair(bool *armed, bool *step, uint8_t op_on,
     }
 }
 
-static int32_t fpga_apply_tx_gain(int32_t x, int32_t gain_q15) {
-    return (int32_t)(((int64_t)x * gain_q15) >> 15);
-}
-
 /* --- per-tick service --------------------------------------------------- */
 
 static void fpga_service_rx(void) {
@@ -656,7 +650,6 @@ static void fpga_service_rx(void) {
 static void fpga_service_tx(void) {
     uint32_t rd = s_tx.rd;
     uint32_t wr = s_tx.wr;
-    int32_t  gain = s_tx_gain_q15;
 
     fpga_bus_send_opcode(DRV_FPGA_OP_TX_IQ);
 
@@ -674,18 +667,8 @@ static void fpga_service_tx(void) {
         return;
     }
 
-    if (gain == 0) {
-        /* Fully limited: still consume the staged sample so stale audio cannot
-         * leave once the output reopens. */
-        fpga_bus_write_word(0);
-        fpga_bus_write_word(0);
-    } else if (gain == 32768) {
-        fpga_bus_write_word(s_tx.q[rd]);
-        fpga_bus_write_word(s_tx.i[rd]);
-    } else {
-        fpga_bus_write_word(fpga_apply_tx_gain(s_tx.q[rd], gain));
-        fpga_bus_write_word(fpga_apply_tx_gain(s_tx.i[rd], gain));
-    }
+    fpga_bus_write_word(s_tx.q[rd]);
+    fpga_bus_write_word(s_tx.i[rd]);
 
     rd++;
     if (rd >= DRV_FPGA_TX_STAGING_SAMPLES) {
@@ -869,7 +852,6 @@ int Drv_Fpga_Init(const DrvFpgaCalib *calib) {
     s_raw.valid_from              = 0u;
     s_tx.rd                       = 0u;
     s_tx.wr                       = 0u;
-    s_tx_gain_q15                 = 32768;
     s_stat.warmup                 = 0u;
     s_stat.tx_warmup              = 0u;
     s_stat.status                 = (DrvFpgaStatus){ 0 };
@@ -1054,19 +1036,6 @@ uint32_t Drv_Fpga_TxWrite(const int32_t *i, const int32_t *q, uint32_t count) {
     Bsp_Irq_Restore(primask);
 
     return accepted;
-}
-
-void Drv_Fpga_SetTxGainQ15(int32_t gain) {
-    uint32_t primask;
-
-    if (gain < 0) {
-        gain = 0;
-    } else if (gain > 32768) {
-        gain = 32768;
-    }
-    primask = Bsp_Irq_Save();
-    s_tx_gain_q15 = gain;
-    Bsp_Irq_Restore(primask);
 }
 
 void Drv_Fpga_RequestStatus(void) {

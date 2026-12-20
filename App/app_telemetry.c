@@ -1,5 +1,6 @@
 #include "app_telemetry.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "app_alc.h"
@@ -86,6 +87,16 @@ static uint8_t clamp_tenths(float value) {
     return (uint8_t)scaled;
 }
 
+/* Square-root packet scale with full scale at 16 dB. */
+static uint8_t alc_level_to_byte(float db) {
+    float level = 100.0f * sqrtf(db / 16.0f);
+
+    if (level >= 100.0f) {
+        return 100u;
+    }
+    return (uint8_t)(level + 0.5f);
+}
+
 static void clamp_sample_byte(const float *db, uint8_t *out, size_t bins) {
     for (size_t i = 0; i < bins; i++) {
         int v = (int)(db[i] + 127.0f);
@@ -168,7 +179,7 @@ static void fill_scalars(TelemetryScalars *out) {
 
     out->tx_power = clamp_tenths(tx.fwd_power_pep);
     out->vswr = clamp_tenths(tx.swr);
-    out->alc_level = App_Alc_GetLevel();
+    out->alc_level = alc_level_to_byte(App_Alc_GetLevel());
     out->vext = (uint8_t)(snap.vext_mv / 100u);
     out->vbat = (uint8_t)(snap.gauge.batt_mv / 100u);
     out->batcap = (int8_t)(snap.gauge.soc_d_pct / 10u);

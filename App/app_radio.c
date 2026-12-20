@@ -128,13 +128,15 @@ static int32_t  s_tx_pub_i[DRV_CODEC_BLOCK_FRAMES];
 static int32_t  s_tx_pub_q[DRV_CODEC_BLOCK_FRAMES];
 static float    s_tx_pub_f_i[DRV_CODEC_BLOCK_FRAMES];
 static float    s_tx_pub_f_q[DRV_CODEC_BLOCK_FRAMES];
-/* All-zero I/Q published during the settle window (never written, so it stays
- * zero). Read-only; the spectrum and the ALC take these instead of the signal. */
-static const float s_tx_mute_i[DRV_CODEC_BLOCK_FRAMES];
-static const float s_tx_mute_q[DRV_CODEC_BLOCK_FRAMES];
+/* All-zero I/Q published during the settle window. The ALC processes this
+ * buffer in place after flushing its look-ahead line, so it stays zero. */
+static float s_tx_mute_i[DRV_CODEC_BLOCK_FRAMES];
+static float s_tx_mute_q[DRV_CODEC_BLOCK_FRAMES];
 /* Samples rejected by the TX staging ring since the last housekeeping log.
  * Accumulated atomically; never logged from the ISR. */
 static volatile uint32_t s_tx_rejected;
+/* Set once per silence window: the ALC look-ahead line is flushed on entry. */
+static bool s_tx_muted_stream;
 
 static bool     s_hp_initialized;
 static bool     s_hp_candidate;
@@ -405,12 +407,11 @@ static bool radio_play_fetch(float *out48) {
  * instead of the signal: the spectrum, the ALC statistics and the FPGA then all
  * see silence, and the soft-start ramp does not start before the signal does.
  */
-void App_Radio_TxPublish(const float *i, const float *q, uint32_t count) {
-    const float *src_i  = i;
-    const float *src_q  = q;
-    uint32_t     offset;
-    uint32_t     accepted;
-    float        out_scale;
+void App_Radio_TxPublish(float *i, float *q, uint32_t count) {
+    float   *src_i = i;
+    float   *src_q = q;
+    uint32_t offset;
+    uint32_t accepted;
 
     if (i == NULL || q == NULL || count == 0u) {
         return;
@@ -420,15 +421,20 @@ void App_Radio_TxPublish(const float *i, const float *q, uint32_t count) {
         s_tx_mute_until_ms > Bsp_Time_GetMs()) {
         src_i = s_tx_mute_i;
         src_q = s_tx_mute_q;
+        if (!s_tx_muted_stream) {
+            App_Alc_ResetTxStream();
+            s_tx_muted_stream = true;
+        }
+    } else {
+        s_tx_muted_stream = false;
     }
 
     Sdr_Spectrum_AppendTx(src_i, src_q, count);
 
-    /* The spectrum stays pre-regulation; only the output stage is scaled. The
-     * ALC also consumes this block's IQ statistics for its feed-forward path.
-     * App_Alc_GetOutputScale() applies k_mod and the per-band level offset once,
-     * at the float -> Q1.31 FPGA boundary. */
-    out_scale = App_Alc_GetOutputScale(src_i, src_q, count) * Q31_SCALE;
+    /* The spectrum stays pre-regulation; only the output stage is scaled.
+     * App_Alc_ProcessTxBlock() applies k_mod, the per-band level offset and the
+     * ALC gain in place before the Q1.31 conversion. */
+    App_Alc_ProcessTxBlock(src_i, src_q, count);
 
     accepted = 0u;
     for (offset = 0u; offset < count; offset += DRV_CODEC_BLOCK_FRAMES) {
@@ -438,10 +444,10 @@ void App_Radio_TxPublish(const float *i, const float *q, uint32_t count) {
             n = DRV_CODEC_BLOCK_FRAMES;
         }
         for (uint32_t k = 0; k < n; ++k) {
-            s_tx_pub_i[k] =
-                (int32_t)(src_i[offset + k] * out_scale);
-            s_tx_pub_q[k] =
-                (int32_t)(src_q[offset + k] * out_scale);
+            s_tx_pub_i[k] = clip_q63_to_q31(
+                (q63_t)(src_i[offset + k] * Q31_SCALE));
+            s_tx_pub_q[k] = clip_q63_to_q31(
+                (q63_t)(src_q[offset + k] * Q31_SCALE));
         }
         /* A full ring rejects the rest of the block; the loop still converts
          * every chunk so the spectrum always sees the complete TX signal. */
@@ -1208,6 +1214,7 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
         break;
     }
     s_radio_mode = radio_mode;
+    s_tx_muted_stream = false;
     if (from == APP_RADIO_MODE_TX && radio_mode != APP_RADIO_MODE_TX) {
         App_Alc_NotifyTxStop();
     }

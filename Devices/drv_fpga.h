@@ -250,9 +250,3 @@ uint32_t Drv_Fpga_GetStreamGeneration(void);
  */
 uint32_t Drv_Fpga_TxWrite(const int32_t *i, const int32_t *q, uint32_t count);
 
-/*
- * TX output gain in Q15 (0..32768, 32768 = unity), applied by the PE10 ISR when
- * it emits a staged sample. Written by the ALC from the ADC ISR; a 32-bit
- * aligned store/load is atomic on this core.
- */
-void Drv_Fpga_SetTxGainQ15(int32_t gain);

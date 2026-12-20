@@ -82,10 +82,10 @@ static void alc_tick(void) {
     meter_corr = App_TxMonitor_AdjustMeterCorrDb(0.0f);
     if (!prot.pa_valid) {
         LOG_INFO("tx level=%.1f dB mcorr=%.2f dB k=%.1f kwin=%.1f win=%u "
-                 "gslow=%.2f fwd=%.1f W lim=%u mW temp=--",
+                 "gcal=%.2f glev=%.2f fwd=%.1f W lim=%u mW temp=--",
                  (double)App_Alc_AdjustLevelDb(0.0f), (double)meter_corr,
                  (double)alc.k_est, (double)alc.k_win, (unsigned)alc.k_win_blocks,
-                 (double)alc.g_slow, (double)alc.fwd_avg_w,
+                 (double)alc.g_cal, (double)alc.g_level, (double)alc.fwd_avg_w,
                  (unsigned)alc.limit_mw);
         return;
     }
@@ -93,10 +93,11 @@ static void alc_tick(void) {
     t     = prot.pa_temp_mc;
     t_abs = (t < 0) ? (uint32_t)(-t) : (uint32_t)t;
     LOG_INFO("tx level=%.1f dB mcorr=%.2f dB k=%.1f kwin=%.1f win=%u "
-             "gslow=%.2f fwd=%.2f W, RMS %.2f lim=%u mW temp=%s%u.%01uC",
+             "gcal=%.2f glev=%.2f fwd=%.2f W, RMS %.2f lim=%u mW temp=%s%u.%01uC",
              (double)App_Alc_AdjustLevelDb(0.0f), (double)meter_corr,
              (double)alc.k_est, (double)alc.k_win, (unsigned)alc.k_win_blocks,
-             (double)alc.g_slow, (double)alc.fwd_avg_w, sqrtf(alc.fwd_avg_w * 50.0f),
+             (double)alc.g_cal, (double)alc.g_level, (double)alc.fwd_avg_w,
+             sqrtf(alc.fwd_avg_w * 50.0f),
              (unsigned)alc.limit_mw, (t < 0) ? "-" : "", (unsigned)(t_abs / 1000u),
              (unsigned)((t_abs % 1000u) / 100u));
 }

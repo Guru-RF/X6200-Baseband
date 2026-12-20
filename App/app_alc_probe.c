@@ -55,14 +55,17 @@ static void alcprobe_task(void) {
     App_TxMonitor_GetSnapshot(&m);
     App_Protect_GetSnapshot(&prot);
 
-    LOG_INFO("p %s set=%.1fW lvl=%.1f vin=%.1fV bat=%.1fV gs=%.2f gf=%.2f ly=%u k=%.2f kv=%u kr=%.2f ram=%u/%u",
+    LOG_INFO("p %s set=%.1fW lvl=%.1f vin=%.1fV bat=%.1fV gcal=%.2f glev=%.2f gf=%.2f ly=%u k=%.2f kv=%u kr=%.2f ram=%u/%u ind=%.2f od=%.2f swr=%.2f ext=%.2f",
              alcprobe_mode_name(md), (double)(a.limit_mw / 1000.0f),
              (double)App_Alc_AdjustLevelDb(0.0f),
              (double)(prot.vext_mv / 1000.0f),
-             (double)(prot.gauge.batt_mv / 1000.0f), (double)a.g_slow,
-             (double)a.g_fast, (unsigned)a.active_layer, (double)a.k_mod,
+             (double)(prot.gauge.batt_mv / 1000.0f), (double)a.g_cal,
+             (double)a.g_level, (double)a.g_fast,
+             (unsigned)a.active_layer, (double)a.k_mod,
              (unsigned)a.k_valid, (double)a.k_ramp_ratio, (unsigned)a.ramp_active,
-             (unsigned)a.ramp_const_env);
+             (unsigned)a.ramp_const_env, (double)a.level,
+             (double)a.level_overdrive, (double)a.level_swr,
+             (double)a.level_ext);
     LOG_INFO("q %s kest=%.2f kramp=%.2f win=%u iq=%.3f fwd=%.2fW pk=%.2fW pep=%.2fW",
              alcprobe_mode_name(md), (double)a.k_est, (double)a.k_ramp,
              (unsigned)a.k_win_blocks, (double)a.iq_pow_pk,
@@ -88,13 +91,13 @@ static void alcprobe_rxtx(const AppEventRxTxEvent *evt, void *user) {
                  (unsigned)(App_RadioState_GetTxFreq() / 1000u),
                  (unsigned)a.ramp_steps);
     } else {
-        LOG_INFO("stop %s kramp=%.2f sd=%.3f sf=%.3f tau=%u fl=%u rn=%u rip=%.2f env=%u kest=%.2f gs=%.2f fwd=%.2fW",
+        LOG_INFO("stop %s kramp=%.2f sd=%.3f sf=%.3f tau=%u fl=%u rn=%u rip=%.2f env=%u kest=%.2f gcal=%.2f glev=%.2f fwd=%.2fW",
                  alcprobe_mode_name(md), (double)a.k_ramp, (double)a.ramp_s_d,
                  (double)a.ramp_s_f, (unsigned)a.ramp_tau, (unsigned)a.ramp_floor,
                  (unsigned)a.ramp_run,
                  (double)a.ramp_ripple,
-                 (unsigned)a.ramp_env_ok, (double)a.k_est, (double)a.g_slow,
-                 (double)a.fwd_avg_w);
+                 (unsigned)a.ramp_env_ok, (double)a.k_est,
+                 (double)a.g_cal, (double)a.g_level, (double)a.fwd_avg_w);
     }
 }
 

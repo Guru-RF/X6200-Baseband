@@ -52,13 +52,14 @@ void App_Radio_ApplyAudioConfig(void);
 void App_Radio_ApplyAudioForTx(void);
 
 /*
- * TX signal publication for the future modulator. Converts count float I/Q
- * samples to Q1.31, appends the whole block to the TX spectrum and copies it
- * into the FPGA TX staging ring. Safe from the I2S DMA ISR. The driver may
- * accept fewer samples than offered when its ring is full; those are counted
- * and reported once per second by App_Radio_LogTxDrops().
+ * TX signal publication. Appends the pre-ALC block to the TX spectrum, applies
+ * the ALC output scale and gain curves to the writable float I/Q in place,
+ * converts it to Q1.31 and copies it into the FPGA TX staging ring. Safe from
+ * the I2S DMA ISR. The driver may accept fewer samples than offered when its
+ * ring is full; those are counted and reported once per second by
+ * App_Radio_LogTxDrops().
  */
-void App_Radio_TxPublish(const float *i, const float *q, uint32_t count);
+void App_Radio_TxPublish(float *i, float *q, uint32_t count);
 
 /* Read and clear the TX staging overflow counter; logs a warning when it was
  * non-zero. Call once per second from housekeeping (main context). */
