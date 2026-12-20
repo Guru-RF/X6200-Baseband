@@ -35,16 +35,18 @@ static void encode(const tx_dsp_config *c, uint32_t w[TX_PORT_CONFIG_WORDS]) {
     w[8] = c->cessb_on;
     w[9] = float_word(c->cessb_boost_db);
     w[10] = float_word(c->cessb_threshold);
+    w[11] = (uint32_t)c->cessb_kind;
 }
 static bool decode(const uint32_t w[TX_PORT_CONFIG_WORDS], tx_dsp_config *c) {
-    if (w[3] > 1 || w[4] > 1 || w[8] > 1) return false;
+    if (w[3] > 1 || w[4] > 1 || w[8] > 1 || w[11] > TX_DSP_CESSB_BBFW_12K) return false;
     *c = (tx_dsp_config){
         .sample_rate_hz = word_float(w[0]), .filter_low_hz = word_float(w[1]),
         .filter_high_hz = word_float(w[2]), .compressor_on = w[3] != 0,
         .gate_on = w[4] != 0, .compressor_ratio = word_float(w[5]),
         .threshold_db = word_float(w[6]), .makeup_db = word_float(w[7]),
         .cessb_on = w[8] != 0, .cessb_boost_db = word_float(w[9]),
-        .cessb_threshold = word_float(w[10])
+        .cessb_threshold = word_float(w[10]),
+        .cessb_kind = w[11] == TX_DSP_CESSB_BBFW_12K ? TX_DSP_CESSB_BBFW_12K : TX_DSP_CESSB_R13
     };
     return tx_dsp_valid_config(c);
 }
@@ -193,5 +195,6 @@ const void *tx_port_interpolator(tx_port *p, const void *oem_instance,
     if (!p) return oem_instance;
     return tx_interpolation_select(&p->interpolation, oem_instance,
                                    voice_tx(p) && p->dsp.config.cessb_on &&
+                                   p->dsp.config.cessb_kind == TX_DSP_CESSB_R13 &&
                                    p->block.interpolation_contract_verified, oem_q, oem_i);
 }

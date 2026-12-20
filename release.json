@@ -23,7 +23,8 @@
     "compressor and gate",
     "typed atomic configuration mailbox",
     "TX filter callback contract",
-    "voice mode and laboratory activation gates"
+    "voice mode and laboratory activation gates",
+    "opt-in 12 kHz CESSB lane from x6200_bb_fw v1.1.1 (research; 12000 Hz only)"
   ],
   "native_integration": {
     "hooks_verified": false,
@@ -35,6 +36,7 @@
   "license": {
     "project_contributions": "GPL-3.0-or-later",
     "attribution_notice": "NOTICE",
-    "upstream_dsp_permission": "unresolved"
+    "upstream_dsp_permission": "unresolved",
+    "x6200_bb_fw_material": "GPL-3.0-only (upstream v1.1.1 LICENSE.txt; no or-later grant found); see NOTICE"
   }
 }

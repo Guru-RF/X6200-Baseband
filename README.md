@@ -21,6 +21,14 @@ capabilities disabled.
   history resets on PTT/mode/rate changes.
 - A TX-filter callback contract with failure handling and baseline restoration.
   The native X6200 filter callback still needs implementation and verification.
+- An opt-in, experimental 12 kHz CESSB lane ported from
+  [gdyuldin/x6200_bb_fw](https://github.com/gdyuldin/x6200_bb_fw) v1.1.1, with its
+  129-tap Remez correction bank (`cessb_kind = TX_DSP_CESSB_BBFW_12K`; GH #1). It
+  replaces the inherited correction only when selected, and only at exactly
+  12000 Hz (upstream's SSB-modulator rate). It is never applied at 48 kHz, and no
+  X6200 OEM stage carrying 12 kHz SSB I/Q has been identified. See
+  [docs/gh1-tx-integration.md](docs/gh1-tx-integration.md) for the seam, recorded
+  output numbers and the native/bench follow-ups.
 
 The added compressor requires the caller to establish that OEM compression is
 bypassed at the chosen hook. No OEM calibration, power scaling, ALC, charger,
@@ -40,9 +48,12 @@ contract has been established.
 ## Build and verification
 
 Host requirements: C11 compiler, Python 3 and POSIX threads. Optional NumPy runs
-the independent reconstruction/metric tests; their absence is reported as a
-skip. Read-only SD extraction tests additionally use `debugfs` and `mke2fs` from
-e2fsprogs.
+the independent reconstruction/metric tests and the TX output regressions
+(`tests/test_tx_output.py`). Without NumPy they are reported as skips; `make test
+REQUIRE_OUTPUT_TESTS=1` (as CI runs it) turns a missing prerequisite into a
+failure. The conducted-RF gate is always reported as a skip: no RF capture is
+simulated. Read-only SD extraction tests additionally use `debugfs` and `mke2fs`
+from e2fsprogs.
 
 ```sh
 make test
@@ -70,6 +81,16 @@ Unicorn's MCLASS frontend rejects the selected double-precision math-library
 instructions, so this synchronous test uses its ordinary Thumb frontend. It
 does not model ISR execution, caches, deadlines or the radio's signal units.
 The test ELF is never a target firmware artifact.
+
+The TX output regressions drive the production adapter through
+`build/tx_output_fixture.so` with identical coherent two-tone and speech-like
+stimuli. They compare OFF, the inherited lane and the 12 kHz lane, check negative
+controls and write `build/reports/tx_output_metrics.json`. These are
+software-plane (pre-ALC, pre-DAC) observations, not RF measurements.
+`tools/import_cessb_bank.py` regenerates or checks the imported bank from a
+pinned upstream checkout (`--upstream DIR --check`), or checks only the pinned
+token digest (`--verify-header`); `make test` runs that check through
+`tests/test_cessb_bank.py`.
 
 All downloaded inputs and generated reports stay under ignored `build/`.
 `make clean` removes that directory, including downloaded dependencies.
@@ -184,3 +205,9 @@ GPL-3.0-or-later with the attribution term in [NOTICE](NOTICE); see
 [LICENSE](LICENSE). NOTICE retains the required X6100 attribution and describes
 unresolved permission for the underlying r13 DSP-derived material. Our GPL grant
 does not grant rights in that upstream material or in vendor firmware.
+
+The opt-in 12 kHz CESSB lane (`src/tx_cessb_bbfw.c`, `src/tx_cessb_bbfw.h`,
+`src/tx_cessb_bbfw_bank.h`) is derived from x6200_bb_fw v1.1.1 by Georgy Dyuldin,
+which is distributed under GPL version 3 (no "or later" grant was found). Exact
+paths and hashes are in NOTICE. Adding that material does not resolve the
+separate r13 permission issue.

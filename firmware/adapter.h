@@ -8,7 +8,8 @@
 /* Portable integration contract only: no X6200 hook, register, RAM address,
  * clock setup or linker placement is implied by these declarations. */
 #define TX_PORT_LAB_COOKIE UINT32_C(0x54584c42)
-#define TX_PORT_CONFIG_WORDS 11u
+/* Local typed publication only (word 11 = cessb_kind); not an I2C layout. */
+#define TX_PORT_CONFIG_WORDS 12u
 
 /* Logical API modes, deliberately unrelated to OEM numeric mode encodings. */
 typedef enum {
@@ -73,7 +74,9 @@ typedef struct {
  * This function configures private DSP state; it does not call the OEM filter.
  * X6200 analysis indicates 48kHz blocks. Pass 48000 explicitly for that work;
  * inherited defaults are X6100 references. Fixed 65-tap CESSB/32-sample delay
- * and 60-sample compressor windows have different time/response at 48kHz. */
+ * and 60-sample compressor windows have different time/response at 48kHz.
+ * The opt-in TX_DSP_CESSB_BBFW_12K lane is accepted only for 12000 Hz blocks
+ * (the x6200_bb_fw SSB-modulator rate); it is never applied at 48 kHz. */
 bool tx_port_init(tx_port *port, const tx_dsp_config *baseline,
                   tx_port_filter_fn filter, void *context);
 
@@ -99,7 +102,8 @@ void tx_port_audio(tx_port *port, float *sample);
 void tx_port_iq(tx_port *port, float *i, float *q);
 
 /* Candidate only: this 8x kernel/descriptor ABI has not been verified on X6200.
- * The caller must prove it before passing verified OEM descriptor identities. */
+ * The caller must prove it before passing verified OEM descriptor identities.
+ * It is never selected with the BBFW_12K lane (upstream interpolates 12->48). */
 const void *tx_port_interpolator(tx_port *port, const void *oem_instance,
                                 const void *oem_q, const void *oem_i);
 

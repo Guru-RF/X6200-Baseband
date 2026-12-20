@@ -3,7 +3,8 @@ Copyright (C) 2026 Guru-RF and the X6200-Baseband contributors
 https://github.com/Guru-RF/X6200-Baseband
 
 This X6200 research project retains the address-free DSP, compatibility
-decoder, runtime and private interpolation candidate from X6100-Baseband.
+decoder, runtime and private interpolation candidate from X6100-Baseband. It
+also contains an opt-in CESSB lane ported from x6200_bb_fw (see below).
 Modifications remove X6100-specific descriptor addresses, expose explicit
 selector identities and private per-port histories, and add a typed atomic
 publication API with abstract processing/filter callbacks. No X6200 hardware
@@ -76,6 +77,37 @@ grant rights in the upstream material or establish permission to redistribute
 the complete derived source or a binary containing it. Upstream permission or
 replacement of affected material remains necessary before we can represent the
 complete project as freely redistributable. Credit is not a license grant.
+
+x6200_bb_fw v1.1.1 material (GPL version 3)
+-------------------------------------------
+The opt-in 12 kHz CESSB lane ports material from the open X6200 baseband
+firmware by Georgy Dyuldin (GitHub gdyuldin, R2RFE), release tag v1.1.1:
+https://github.com/gdyuldin/x6200_bb_fw/tree/5788664fa8727295f4b875f08e3e224925bf0492
+Upstream LICENSE.txt (git blob f288702d2fa16d3cdf0035b15a9fcbc552cd88e7) is the
+GNU GPL version 3 text, and the upstream README states the project is
+distributed under the GNU General Public License v3.0. No "or any later
+version" grant and no per-file notices were found, so this material is used
+under GPL version 3 only:
+  - src/tx_cessb_bbfw.c: per-sample port of App/SDR/sdr_cessb.c
+    (git blob 0263ec0ea74ac277a283f266f789511cf61a66e0), with the oscillator
+    step/renormalisation and dB-to-linear arithmetic of the Sdr_Nco_* and
+    Sdr_Db2Lin helpers in App/SDR/sdr_common.h (git blob
+    790ff5468041f8b1bccb81f5a93933025382c0b5) written inline; its header lists
+    the modifications.
+  - src/tx_cessb_bbfw_bank.h: the 21x129 correction bank from
+    App/SDR/sdr_cessb_filters.h (git blob 3078b54aa12c6f52d8b99a4c98b46e4e9c06b1ff,
+    sha256 1d30314184ea21358b52e05563bf550c75fd906ae519b8061e91a47f153edd7a),
+    generated upstream by tools/gen_cessb_filters.py (git blob
+    6601bd023e38b8a07bef471c9d1f2f2ac8764402). tools/import_cessb_bank.py copies
+    its tokens verbatim and pins their digest.
+  - src/tx_cessb_bbfw.h: the port's interface, with upstream's constants.
+Works combining these files with the GPL-3.0-or-later material above can be
+distributed under GPL version 3. This attribution is credit and provenance,
+not a new license grant.
+
+Including this material does not resolve the separate r13 permission issue
+above. The r13-derived files remain in every build, and the r13 permission
+status is unchanged.
 
 src/tx_protocol.c documents interface fields observed in r13 and OpenX6X00;
 protocol compatibility does not imply either project's endorsement.

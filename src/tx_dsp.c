@@ -11,6 +11,10 @@
  * The mixer uses the conjugate on return (r13 also adds a fixed 90-degree phase
  * rotation). Symmetric FIR evaluation and a recursive oscillator avoid trig in
  * the sample loop. A configuration or sideband change clears old history.
+ *
+ * X6200-Baseband addition (GPL-3.0-or-later, our contribution): cessb_kind can
+ * instead select the opt-in x6200_bb_fw v1.1.1 12 kHz lane in tx_cessb_bbfw.c.
+ * Exactly one correction source runs; the r13 path below is unchanged.
  */
 #include "tx_dsp.h"
 #include "tx_math.h"
@@ -33,6 +37,7 @@ tx_dsp_config tx_dsp_defaults(void) {
         .compressor_ratio = 2.0f, .threshold_db = -57.0f, .makeup_db = 6.0f,
         .cessb_on = false, .cessb_boost_db = 3.7f,
         .cessb_threshold = 1.1220184543f,
+        .cessb_kind = TX_DSP_CESSB_R13,
     };
 }
 
@@ -45,7 +50,11 @@ bool tx_dsp_valid_config(const tx_dsp_config *c) {
         && finite_range(c->threshold_db, -100.0f, 0.0f)
         && finite_range(c->makeup_db, -24.0f, 24.0f)
         && finite_range(c->cessb_boost_db, 0.0f, 12.0f)
-        && finite_range(c->cessb_threshold, 0.000001f, 1000.0f);
+        && finite_range(c->cessb_threshold, 0.000001f, 1000.0f)
+        && (c->cessb_kind == TX_DSP_CESSB_R13 ||
+            (c->cessb_kind == TX_DSP_CESSB_BBFW_12K &&
+             tx_cessb_bbfw_valid(c->sample_rate_hz, c->filter_low_hz, c->filter_high_hz,
+                                 c->cessb_boost_db, c->cessb_threshold)));
 }
 
 static void reset_cessb(tx_dsp_state *s) {
@@ -61,6 +70,7 @@ static void reset_cessb(tx_dsp_state *s) {
 
 void tx_dsp_reset(tx_dsp_state *s) {
     reset_cessb(s);
+    tx_cessb_bbfw_reset(&s->bbfw);
     memset(s->audio, 0, sizeof(s->audio));
     memset(s->squares, 0, sizeof(s->squares));
     s->audio_pos = 0;
@@ -116,6 +126,12 @@ static bool configure(tx_dsp_state *s, const tx_dsp_config *c, bool reuse) {
         s->attack_alpha = 1.0f - powf(1.0f - 0.035957992f, 12500.0f / c->sample_rate_hz);
         s->release_alpha = 1.0f - powf(1.0f - 0.00061015395f, 12500.0f / c->sample_rate_hz);
     }
+    /* Already validated; the opt-in lane is otherwise held unprepared. */
+    if (c->cessb_kind == TX_DSP_CESSB_BBFW_12K)
+        (void)tx_cessb_bbfw_prepare(&s->bbfw, c->sample_rate_hz, c->filter_low_hz,
+                                    c->filter_high_hz, c->cessb_boost_db, c->cessb_threshold);
+    else
+        tx_cessb_bbfw_clear(&s->bbfw);
     s->config = *c;
     tx_dsp_reset(s);
     return true;
@@ -191,6 +207,10 @@ void tx_dsp_cessb(tx_dsp_state *s, bool lower_sideband, float *i, float *q) {
     if (!s->config.cessb_on) return;
     if (!isfinite(*i) || !isfinite(*q) || fabsf(*i) > 1.0e10f || fabsf(*q) > 1.0e10f) {
         tx_dsp_reset(s); *i = *q = 0.0f; return;
+    }
+    if (s->config.cessb_kind == TX_DSP_CESSB_BBFW_12K) {
+        tx_cessb_bbfw_process(&s->bbfw, lower_sideband, i, q);
+        return;
     }
     int sideband = lower_sideband ? 1 : -1;
     if (s->sideband != sideband) {
