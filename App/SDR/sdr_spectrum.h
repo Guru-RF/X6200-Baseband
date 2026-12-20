@@ -40,14 +40,16 @@ void Sdr_Spectrum_Init(void);
  * transaction. The filter pair is the RX passband in Hz (low = HPF edge,
  * high = LPF edge). */
 void Sdr_Spectrum_SetModulation(SdrModulation modulation);
-/* Request the RX fftdec. The display keeps its current bin mapping and filters
+/* Request the effective RX fftdec (the decimation already folded between the
+ * FPGA and the zoom IIR). The display keeps its current bin mapping and filters
  * until the driver commits the matching raw epoch; the active rate is then
  * adopted from Drv_Fpga_GetRawEpoch(). In TX the display keeps the TX fftdec
  * and offset. */
 void Sdr_Spectrum_SetFftdec(uint8_t fftdec);
-/* Spectrum zoom exponent (host fftzoomcw). The display runs on data decimated by
- * 2^n; n is clamped to SDR_SPECTRUM_ZOOM_MAX_STAGES. Applied only in RX for the
- * CW/CWR modulations; ignored in TX and other modulations. */
+/* Residual spectrum zoom stages left after the FPGA fftdec split. The display
+ * runs on data decimated by 2^n; n is clamped to SDR_SPECTRUM_ZOOM_MAX_STAGES.
+ * Applied only in RX for the CW/CWR modulations; ignored in TX and other
+ * modulations. */
 void Sdr_Spectrum_SetFftzoomcw(uint8_t n);
 void Sdr_Spectrum_SetFilter(int32_t low_hz, int32_t high_hz);
 
@@ -67,21 +69,23 @@ uint8_t Sdr_Spectrum_Get_Bw_Exp(void);
  * end and the passband settle. Call from the state-apply path (main loop). */
 void Sdr_Spectrum_NotifyRetune(void);
 
-/* Called from the I2S DMA callback after the TX block is filled. Copies new
- * raw I/Q from the FPGA ring into the spectrum accumulation buffer, starting at
- * the epoch's valid_from. In TX mode it returns immediately; the TX signal is
- * fed by Sdr_Spectrum_AppendTx. */
+/* Called from the I2S DMA callback after the TX block is filled. In RX it
+ * either fills the burst window with raw Q1.31 samples (no zoom) or feeds the
+ * continuous zoom decimator into the ring, starting at the epoch's valid_from.
+ * In TX mode it returns immediately; the TX signal is fed by
+ * Sdr_Spectrum_AppendTx. The calculation runs in the main loop from the
+ * APP_SCHED_EV_SPECTRUM_CALC handler. */
 void Sdr_Spectrum_Process(void);
 
 /* Select TX spectrum mode. In TX the display shows the generated TX signal and
- * uses the TX dB offset; the raw ring is not read. On the return to RX the next
- * Process call starts a new accumulation at the epoch's valid_from and resets
- * the zoom cascade. */
+ * uses the TX dB offset; the raw ring is not read. Both transitions reset the
+ * RX acquisition; on the return to RX the next Process call starts at the
+ * epoch's valid_from with fresh zoom state. */
 void Sdr_Spectrum_SetTxMode(bool tx);
 
 /* Append count float TX I/Q samples (interleaved internally) to the spectrum
- * accumulation buffer. Call from the I2S DMA ISR only while TX mode is active;
- * honors the capture pause and limits count to the free buffer space. */
+ * ring. Call from the I2S DMA ISR only while TX mode is active; the ring wraps
+ * and overwrites its oldest samples. */
 void Sdr_Spectrum_AppendTx(const float *i, const float *q, uint32_t count);
 
 const float * Sdr_Spectrum_Get_Db(void);
@@ -91,7 +95,8 @@ const float Sdr_Spectrum_Get_S_meter(void);
 /* Latest noise-floor estimate in the demodulation passband (10*log10 of power,
  * no display offset) and its validity. Valid only in RX while the estimator
  * runs; false in TX and until the first full frame after an epoch change.
- * Written in the spectrum task context, read from the AGC in the I2S ISR. */
+ * Written in the main-loop calculation context, read from the AGC in the I2S
+ * ISR. */
 float Sdr_Spectrum_Get_Noise_Db(void);
 float Sdr_Spectrum_Get_Noise_Lin(void);
 bool Sdr_Spectrum_Is_Noise_Valid(void);

@@ -27,10 +27,12 @@ flowchart LR
 
 The FPGA streams complex I/Q samples to the firmware, one set per 48 kHz audio
 tick. The number of samples per tick is selected by a decimation setting
-(`fftdec` 0..3), giving a baseband rate of 384, 192, 96 or 48 kHz. The firmware
-reads the samples from a ring buffer, decimates and resamples them to the rate
-the selected mode needs, demodulates, and finally produces a 48 kHz audio block
-for the codec.
+(`fftdec` 0..3), giving a baseband rate of 384, 192, 96 or 48 kHz. In CW/CWR the
+host's spectrum zoom is folded into the same decimation budget: the FPGA takes
+as much as it supports and the remainder runs in the spectrum decimation
+cascade. The firmware reads the samples from a ring buffer, decimates and
+resamples them to the rate the selected mode needs, demodulates, and finally
+produces a 48 kHz audio block for the codec.
 
 ## Supported demodulations
 
@@ -55,9 +57,11 @@ The 7 kHz profile is flat in both directions (pre- and de-emphasis disabled).
 Its S-meter and noise estimate use the selected band, while the squelch uses a
 dedicated out-of-band noise metric from the discriminator.
 
-WFM uses a higher baseband rate and imposes a constraint on the decimation
-setting; the firmware refuses a mode/rate combination that the FPGA source rate
-cannot feed, and in normal operation the host supplies a valid pair.
+WFM uses a higher baseband rate and requires the effective FPGA decimation to
+stay within a range it can run. When the host requests a value outside that
+range, the firmware lowers only the effective value for WFM and keeps the host
+request stored, so leaving WFM restores the requested decimation without a new
+host update.
 
 ## Audio processing chain
 
@@ -103,16 +107,23 @@ reported value. The value is held while transmitting.
 
 ## Spectrum and waterfall
 
-A separate spectrum path runs continuously alongside the audio chain: the
-firmware computes an FFT of the received I/Q and streams it to the host as part
-of the telemetry packet, producing the waterfall display. The FFT size is chosen
-by the telemetry packet format. For CW reception the spectrum can be zoomed
-(decimated) so a narrow span is shown in more detail.
+A separate spectrum path runs alongside the audio chain: the firmware computes
+an FFT of the received I/Q and streams it to the host as part of the telemetry
+packet, producing the waterfall display. The FFT size is chosen by the telemetry
+packet format. For CW/CWR reception the spectrum can be zoomed (decimated) so a
+narrow span is shown in more detail. Zoom stages beyond the FPGA decimation
+budget run in the spectrum's own decimation cascade, keeping the total span
+consistent with the combined `fftdec` and zoom setting; the zoom is ignored in
+transmit and in other demodulation modes.
 
-The frame is recomputed once per telemetry period from the newest window of
-samples, so the packet cadence stays constant regardless of the selected span.
-When the selected span is narrow enough that fewer than one window of new samples
-arrives per period, consecutive frames overlap; until the stream has filled a
-full window the leading part of the frame is zeroed. The S-meter and the noise
+Without spectrum zoom the raw sample rate is at least the audio rate, so one FFT
+window fits into the telemetry period. The firmware captures only the samples
+of that window per frame and leaves the stream idle between frames; consecutive
+frames do not overlap. With zoom active the decimation cascade runs continuously
+on the 48 kHz stream and each frame takes the newest window from the ring, so
+consecutive frames overlap when the effective rate is below one window per
+period. The frame cadence stays fixed regardless of the selected span. While
+the ring has not yet filled a full window, the leading part of the frame is
+zeroed and the frame is still sent to the display; the S-meter and the noise
 estimate are updated only on full windows, so warm-up frames do not bias the AGC
-or the squelch. Any change of rate, zoom or mode starts a fresh window.
+or the squelch. Any change of rate, zoom or retune starts a fresh window.

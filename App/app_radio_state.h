@@ -12,9 +12,11 @@
  * working copy (unless a staged set is still pending), the command handlers
  * mutate the copy via the setters, and Apply() diffs the copy against the
  * committed state and only touches the hardware where something really changed.
- * The staged edits are committed once they form a valid set; the active-VFO mode
- * and fftdec must map to usable resample rates, so a pair the DSP layer cannot
- * run is coerced (fftdec is lowered to what the mode supports) before commit.
+ * The staged edits are committed once they form a valid set. Host fftdec and
+ * fftzoomcw requests are kept raw; the active-VFO mode folds them into the
+ * effective decimation split between the FPGA and the spectrum zoom IIR (zoom
+ * applies only in CW/CWR). The RX resample plan may lower only the effective
+ * FPGA fftdec (WFM); the raw request survives so leaving WFM restores it.
  * Only an ATU tune holds the whole staged set pending across host blocks. The
  * committed state is what the hardware reflects; getters read it.
  *
@@ -68,9 +70,12 @@ void App_RadioState_SetVoiceRec(bool on);
 bool App_RadioState_GetVoiceRec(void);
 void App_RadioState_SetSpmode(bool spmode);void App_RadioState_SetMode(AppRadioVfo vfo, SdrModulation mode);
 void App_RadioState_SetAgcMode(AppRadioVfo vfo, uint32_t value);
+/* Raw FPGA decimation request, clamped to the FPGA maximum. The effective value
+ * fed to the hardware is derived on Apply from the active-VFO mode and zoom. */
 void App_RadioState_SetFftdec(uint8_t fftdec);
-/* Spectrum zoom exponent from host word 29 bits 12..15. Clamped to the maximum
- * decimation-stage count; only the spectrum display consumes it. */
+/* Raw spectrum zoom request from host word 29 bits 12..15, clamped to the
+ * maximum decimation-stage count. It is folded into the decimation exponent
+ * only in CW/CWR: stages beyond the FPGA maximum go to the spectrum IIR. */
 void App_RadioState_SetFftzoomcw(uint8_t n);
 
 void App_RadioState_SetSquelch(bool enable, uint8_t threshold,
@@ -164,6 +169,9 @@ SdrModulation App_RadioState_GetMode(AppRadioVfo vfo);
 SdrModulation App_RadioState_GetRxMode(void);
 /* Effective TX modulation: the inactive VFO when split, else the active VFO. */
 SdrModulation App_RadioState_GetTxMode(void);
+/* Committed effective RX fftdec after the mode/zoom split and WFM clamp. In TX
+ * the hardware runs at DRV_FPGA_FFTDEC_MAX; the driver applies this value on
+ * return to RX. */
 uint8_t     App_RadioState_GetFftdec(void);
 bool        App_RadioState_IsSplit(void);
 // True - phones mode

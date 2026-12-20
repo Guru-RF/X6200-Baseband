@@ -95,13 +95,27 @@ desynchronises the hardware from the committed state.
 ### A staged set commits only once it is runnable
 Context: the active mode and the sample-rate setting arrive in different words,
 so a valid combination can be split across blocks.
-Decision: before commit the pair is coerced to a runnable one (the rate is
-lowered to what the mode supports); only an ATU tune holds the whole staged set
-pending across blocks.
+Decision: before commit the pair is folded into an effective rate split, and
+only the effective FPGA rate is lowered to what the mode supports (the raw host
+request is retained); only an ATU tune holds the whole staged set pending
+across blocks.
 Why: dropping the set would also lose unrelated edits from the same block, and
-the rate each mode can run is a DSP property, not a state-model property.
+the rate each mode can run is a DSP property, not a state-model property; a
+temporary clamp must not destroy the host request.
 Consequence: the DSP layer owns the mode-to-rate knowledge and exposes it to the
 state model; never duplicate that table in the host layer.
+
+### Raw decimation and zoom requests are separate from the effective split
+Context: the host sends raw `fftdec` and zoom settings, while the FPGA accepts
+only bounded decimation and zoom applies only in CW/CWR.
+Decision: `AppRadioState` keeps the raw requests and derives effective values in
+`Apply()`: zoom expands the total decimation exponent only in CW/CWR, the FPGA
+takes up to its maximum and the spectrum IIR takes the remainder; the mode
+clamp lowers only the effective FPGA value.
+Why: the total decimation exponent stays constant across the split, and a
+clamped mode such as WFM does not lose the host request.
+Consequence: the FPGA, RX chain and spectrum consume effective values;
+raw-only changes commit without touching them.
 
 ### Host commands are dispatched by a table, not a switch
 Context: the host command block has dozens of word slots, and many are unused.
@@ -467,17 +481,21 @@ Why: a stalled host must not stall the radio; a dropped frame is preferable to
 blocked DSP.
 Consequence: never block on telemetry; a lost frame is expected, not an error.
 
-### The spectrum cadence is fixed; the window slides
-Context: at a narrow span the sample rate can be below one FFT window per
-telemetry period.
-Decision: the spectrum task takes the newest window each period and starts a
-fresh epoch (zero-padded warm-up) on any rate, zoom or mode change. Consecutive
-frames overlap when the stream is slow.
-Why: the packet rate must stay constant and must not depend on data
-availability; a zero-padded warm-up is preferable to a slower cadence.
-Consequence: spectrum consumers see overlapping frames at narrow zooms; the
-S-meter and the noise estimate are gated to full windows so zero-padded frames
-do not bias the AGC or the squelch.
+### Spectrum accumulation is demand-driven; the cadence is fixed
+Context: without zoom the raw stream can be much faster than one FFT window
+per telemetry period, while a narrow zoom needs continuous decimation state.
+Decision: without zoom the period tick arms a burst capture of one window, the
+DMA context copies raw samples into a linear buffer and a main-loop handler
+converts, transforms and publishes it. With zoom active the IIR decimator runs
+continuously and the period tick asks the same handler to take the newest
+window from the ring. TX feeds the ring and uses the same handler.
+Why: only the samples that enter a frame are copied or converted, while the
+packet rate stays constant and the IIR state stays continuous for overlapping
+frames.
+Consequence: burst frames never overlap; continuous frames overlap at narrow
+zooms and are published zero-padded during warm-up, but the S-meter and the
+noise estimate update only on full windows so warm-up frames do not bias the
+AGC or the squelch.
 
 ## Logging and diagnostics
 

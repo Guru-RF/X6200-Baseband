@@ -37,8 +37,10 @@ typedef struct {
     SdrModulation mode[APP_RADIO_VFO_COUNT];
     SdrModulation tx_mode;
     uint8_t       agc_mode[APP_RADIO_VFO_COUNT];
-    uint8_t       fftdec;
-    uint8_t       fftzoomcw;
+    uint8_t       fftdec_req;
+    uint8_t       fftzoomcw_req;
+    uint8_t       fftdec_eff;
+    uint8_t       fftzoomcw_eff;
     bool          sql_en;
     uint8_t       sql_thr;
     uint8_t       sql_thr_fm;
@@ -130,6 +132,26 @@ static void rxvol_apply(AppRadioState *st, uint8_t rxvol) {
     st->voice_rec_dac_scale = s_speaker_scale[fine_half];
 }
 
+/* Fold the raw host requests into the effective decimation split: zoom expands
+ * the total exponent only in CW/CWR, the FPGA takes up to its maximum and the
+ * spectrum IIR supplies the rest, keeping the total rate unchanged. */
+static void derive_decimation(SdrModulation mode, uint8_t fftdec_req,
+                              uint8_t fftzoomcw_req,
+                              uint8_t *fftdec_eff, uint8_t *fftzoomcw_eff) {
+    uint8_t zoom = (mode == SDR_MOD_CW || mode == SDR_MOD_CWR)
+                       ? fftzoomcw_req
+                       : 0u;
+    uint8_t exp  = (uint8_t)(fftdec_req + zoom);
+
+    if (exp > DRV_FPGA_FFTDEC_MAX) {
+        *fftdec_eff    = DRV_FPGA_FFTDEC_MAX;
+        *fftzoomcw_eff = (uint8_t)(exp - DRV_FPGA_FFTDEC_MAX);
+    } else {
+        *fftdec_eff    = exp;
+        *fftzoomcw_eff = 0u;
+    }
+}
+
 /* The event bus only carries real changes, so the initial committed snapshot
  * has to be published explicitly or the subscribers stay on their defaults.
  * Sdr_Rx_SetConfig also applies the RX configuration and emits SdrRxCfg. */
@@ -138,7 +160,7 @@ static void publish_initial_blocks(void) {
         .rx_mode        = s_state.mode[s_state.active_vfo],
         .filter_low_hz  = s_state.rx_filter_low_hz,
         .filter_high_hz = s_state.rx_filter_high_hz,
-        .fftdec         = s_state.fftdec,
+        .fftdec         = s_state.fftdec_eff,
     };
     SdrTxCfg     tx   = { .tx_mode = s_state.tx_mode };
     SdrKeyToneCfg tone = { .key_tone_hz = s_state.cw_tone_hz };
@@ -163,8 +185,15 @@ int App_RadioState_Init(void) {
     s_state.rx_filter_high_hz = 2700u;
     /* The requested value is what the driver will commit on its next PE10 tick;
      * it may differ from the still-active one during early boot. */
-    s_state.fftdec = Drv_Fpga_GetRequestedFftdec();
-    s_edit.fftdec  = s_state.fftdec;
+    s_state.fftdec_req    = Drv_Fpga_GetRequestedFftdec();
+    s_state.fftzoomcw_req = 0u;
+    derive_decimation(s_state.mode[s_state.active_vfo], s_state.fftdec_req,
+                      s_state.fftzoomcw_req, &s_state.fftdec_eff,
+                      &s_state.fftzoomcw_eff);
+    s_edit.fftdec_req    = s_state.fftdec_req;
+    s_edit.fftzoomcw_req = s_state.fftzoomcw_req;
+    s_edit.fftdec_eff    = s_state.fftdec_eff;
+    s_edit.fftzoomcw_eff = s_state.fftzoomcw_eff;
     s_state.monitor_level = 0u;
     s_state.monitor_k     = monitor_k_from_level(s_state.monitor_level);
     s_edit.monitor_level  = s_state.monitor_level;
@@ -191,8 +220,8 @@ int App_RadioState_Init(void) {
     /* Seed the spectrum path with the same initial state. Sdr_Spectrum_Init()
      * runs before this function in app_main, so the setters are already valid. */
     Sdr_Spectrum_SetModulation(s_state.mode[s_state.active_vfo]);
-    Sdr_Spectrum_SetFftdec(s_state.fftdec);
-    Sdr_Spectrum_SetFftzoomcw(s_state.fftzoomcw);
+    Sdr_Spectrum_SetFftdec(s_state.fftdec_eff);
+    Sdr_Spectrum_SetFftzoomcw(s_state.fftzoomcw_eff);
     Sdr_Spectrum_SetFilter(s_state.rx_filter_low_hz, s_state.rx_filter_high_hz);
     App_Alc_SetPowerLimit(s_state.txpwr);
     App_Alc_NotifyFrequency(BOARD_DEFAULT_FREQ_HZ);
@@ -256,6 +285,8 @@ void App_RadioState_Apply(void) {
     SdrModulation new_rx_mode;
     SdrModulation old_tx_mode;
     SdrModulation new_tx_mode;
+    uint8_t       fftdec_eff;
+    uint8_t       fftzoomcw_eff;
 
     if (!s_edit_pending) {
         return;
@@ -269,14 +300,20 @@ void App_RadioState_Apply(void) {
     }
 
     /* The active-VFO mode and fftdec arrive in separate host blocks and must
-     * form a resample-usable pair. Coerce fftdec down to what the mode supports
-     * so unrelated staged edits still commit; only a mode the DSP layer has no
+     * form a resample-usable pair. Fold the raw requests into the effective
+     * split and coerce down to what the mode supports so unrelated staged edits
+     * still commit; the clamp applies to the derived value only, so a WFM visit
+     * does not destroy the raw host request. Only a mode the DSP layer has no
      * plan for holds the edit. */
-    if (!Sdr_Rx_ClampFftdec(s_edit.mode[s_edit.active_vfo], &s_edit.fftdec)) {
+    derive_decimation(s_edit.mode[s_edit.active_vfo], s_edit.fftdec_req,
+                      s_edit.fftzoomcw_req, &fftdec_eff, &fftzoomcw_eff);
+    if (!Sdr_Rx_ClampFftdec(s_edit.mode[s_edit.active_vfo], &fftdec_eff)) {
         LOG_ERROR("no resample plan for mode %u, edit held",
                   (unsigned)s_edit.mode[s_edit.active_vfo]);
         return;
     }
+    s_edit.fftdec_eff    = fftdec_eff;
+    s_edit.fftzoomcw_eff = fftzoomcw_eff;
 
     old = s_state;
     old_rx_freq = branch_freq(&old, false);
@@ -319,15 +356,15 @@ void App_RadioState_Apply(void) {
         App_RadioRfPath_SetPre(s_edit.pre[s_edit.active_vfo]);
     }
 
-    if (s_edit.fftdec != old.fftdec) {
-        LOG_DEBUG("fftdec %u", (unsigned)s_edit.fftdec);
+    if (s_edit.fftdec_eff != old.fftdec_eff) {
+        LOG_DEBUG("fftdec %u", (unsigned)s_edit.fftdec_eff);
         /* Request the hardware change; the matching DSP config is pushed after
          * the commit and staged by sdr_rx until the raw generation changes. */
-        App_Fpga_SetSampleRate(s_edit.fftdec);
+        App_Fpga_SetSampleRate(s_edit.fftdec_eff);
     }
 
-    if (s_edit.fftzoomcw != old.fftzoomcw) {
-        LOG_DEBUG("fftzoomcw %u", (unsigned)s_edit.fftzoomcw);
+    if (s_edit.fftzoomcw_eff != old.fftzoomcw_eff) {
+        LOG_DEBUG("fftzoomcw %u", (unsigned)s_edit.fftzoomcw_eff);
     }
 
     if (s_edit.agc_mode[s_edit.active_vfo] !=
@@ -361,12 +398,12 @@ void App_RadioState_Apply(void) {
     if (new_rx_mode != old_rx_mode ||
         s_state.rx_filter_low_hz != old.rx_filter_low_hz ||
         s_state.rx_filter_high_hz != old.rx_filter_high_hz ||
-        s_state.fftdec != old.fftdec) {
+        s_state.fftdec_eff != old.fftdec_eff) {
         SdrRxCfg rx = {
             .rx_mode        = new_rx_mode,
             .filter_low_hz  = s_state.rx_filter_low_hz,
             .filter_high_hz = s_state.rx_filter_high_hz,
-            .fftdec         = s_state.fftdec,
+            .fftdec         = s_state.fftdec_eff,
         };
 
         Sdr_Rx_SetConfig(&rx);
@@ -409,12 +446,21 @@ void App_RadioState_Apply(void) {
     /* The spectrum path mirrors the committed active-VFO configuration. Do not
      * change its modulation while transmitting: the TX modulator takes its
      * mode from the inactive VFO and the spectrum must stay on the RX mode. */
-    if (App_Radio_GetRadioMode() != APP_RADIO_MODE_TX) {
+    if (new_rx_mode != old_rx_mode &&
+        App_Radio_GetRadioMode() != APP_RADIO_MODE_TX) {
         Sdr_Spectrum_SetModulation(s_state.mode[s_state.active_vfo]);
     }
-    Sdr_Spectrum_SetFftdec(s_state.fftdec);
-    Sdr_Spectrum_SetFftzoomcw(s_state.fftzoomcw);
-    Sdr_Spectrum_SetFilter(s_state.rx_filter_low_hz, s_state.rx_filter_high_hz);
+    if (s_state.fftdec_eff != old.fftdec_eff) {
+        Sdr_Spectrum_SetFftdec(s_state.fftdec_eff);
+    }
+    if (s_state.fftzoomcw_eff != old.fftzoomcw_eff) {
+        Sdr_Spectrum_SetFftzoomcw(s_state.fftzoomcw_eff);
+    }
+    if (s_state.rx_filter_low_hz != old.rx_filter_low_hz ||
+        s_state.rx_filter_high_hz != old.rx_filter_high_hz) {
+        Sdr_Spectrum_SetFilter(s_state.rx_filter_low_hz,
+                               s_state.rx_filter_high_hz);
+    }
 
     if (s_state.rxvol != old.rxvol || s_state.voice_rec != old.voice_rec ||
         s_state.mic_sel != old.mic_sel ||
@@ -569,7 +615,7 @@ void App_RadioState_SetFftdec(uint8_t fftdec) {
     if (fftdec > DRV_FPGA_FFTDEC_MAX) {
         fftdec = DRV_FPGA_FFTDEC_MAX;
     }
-    s_edit.fftdec = fftdec;
+    s_edit.fftdec_req = fftdec;
 }
 
 void App_RadioState_SetFftzoomcw(uint8_t n) {
@@ -580,7 +626,7 @@ void App_RadioState_SetFftzoomcw(uint8_t n) {
     if (n > SDR_SPECTRUM_ZOOM_MAX_STAGES) {
         n = SDR_SPECTRUM_ZOOM_MAX_STAGES;
     }
-    s_edit.fftzoomcw = n;
+    s_edit.fftzoomcw_req = n;
 }
 
 void App_RadioState_SetSquelch(bool enable, uint8_t threshold,
@@ -743,7 +789,7 @@ SdrModulation App_RadioState_GetTxMode(void) {
 }
 
 uint8_t App_RadioState_GetFftdec(void) {
-    return s_state.fftdec;
+    return s_state.fftdec_eff;
 }
 
 bool App_RadioState_IsSplit(void) {

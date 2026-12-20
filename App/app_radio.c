@@ -1130,6 +1130,9 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
          * next key-down starts clean. */
         Drv_Fpga_TxReset();
         Sdr_Spectrum_SetTxMode(false);
+        /* A modulation change made during TX is skipped by the state apply, so
+         * resync the spectrum with the committed RX mode on the way back. */
+        Sdr_Spectrum_SetModulation(App_RadioState_GetRxMode());
         /* Return the RF filters to the RX (active VFO) frequency. */
         App_RadioRfPath_SetFreq(App_RadioState_GetRxFreq());
         Drv_Codec_Start();

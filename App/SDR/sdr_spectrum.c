@@ -60,19 +60,32 @@ _Static_assert(SDR_SPECTRUM_IQ_BUF_FLOATS >= SDR_SPECTRUM_FFT_SIZE_MAX * 4u,
  * possibly partial, block is never read. */
 #define SDR_SPECTRUM_RAW_LAG DRV_CODEC_BLOCK_FRAMES
 
+typedef struct {
+    volatile bool     armed;
+    volatile bool     ready;
+    volatile uint32_t filled;
+    volatile uint32_t generation;
+} SdrSpectrumBurst;
+
 static float s_fft_buf[SDR_SPECTRUM_FFT_SIZE_MAX * 2u] BSP_RAM_D1_BSS_32;
 static float s_hann_window[SDR_SPECTRUM_FFT_SIZE_MAX * 2u] BSP_RAM_D1_BSS_32;
 static float s_db[SDR_SPECTRUM_FFT_SIZE_MAX] BSP_RAM_D1_BSS_32;
 static float s_raw[SDR_SPECTRUM_FFT_SIZE_MAX] BSP_RAM_D1_BSS_32;
 static float s_iq_buf[SDR_SPECTRUM_IQ_BUF_FLOATS] BSP_RAM_D1_BSS_32;
+/* Burst capture keeps the raw Q1.31 samples until the window is full, so the
+ * DMA ISR only copies and the float conversion happens in the main loop. It
+ * stays in DTCM for low-latency access from both contexts. */
+static int32_t s_burst_i[SDR_SPECTRUM_FFT_SIZE_MAX];
+static int32_t s_burst_q[SDR_SPECTRUM_FFT_SIZE_MAX];
+static SdrSpectrumBurst s_burst;
 
 /* Constant driver view of the raw ring; set once in Sdr_Spectrum_Init. */
 static const DrvFpgaRawWindow *s_raw_iq;
 
 /* Monotonic count of floats written to the ring since the last flush; the
  * physical index is s_iq_w & (SDR_SPECTRUM_IQ_BUF_FLOATS - 1). Written from the
- * I2S DMA ISR, reset to 0 on a rate/grid/mode change to start a new epoch whose
- * first frames warm up from zero. */
+ * I2S DMA ISR, reset to 0 on an epoch or acquisition change so the first frames
+ * warm up from zero. */
 static volatile uint32_t s_iq_w;
 static uint32_t          s_raw_r_total;
 static uint32_t          s_raw_gen_seen;
@@ -106,9 +119,9 @@ static volatile uint8_t       s_active_fftdec;
 static volatile int32_t       s_filter_low_hz;
 static volatile int32_t       s_filter_high_hz;
 
-/* Display FFT size, one of SDR_SPECTRUM_FFT_SIZE_512/_1024. Only main-loop
- * context reads it (the spectrum task and the ext command handler). */
-static uint16_t s_fft_size = SDR_SPECTRUM_FFT_SIZE_512;
+/* Display FFT size, one of SDR_SPECTRUM_FFT_SIZE_512/_1024. Written from the
+ * main loop under the IRQ mask and read by the DMA ISR during burst capture. */
+static volatile uint16_t s_fft_size = SDR_SPECTRUM_FFT_SIZE_512;
 
 static uint32_t s_bin_from = 0;
 static uint32_t s_bin_to = 1;
@@ -256,9 +269,16 @@ static void zoom_reset_stages(uint8_t from, uint8_t to) {
     }
 }
 
-/* Adopt the effective zoom stage count. Only the newly activated stages are
- * reset: the lower stages stay valid. Any change invalidates the accumulated
- * data, which is at the previous rate. */
+static void acquisition_reset_locked(void) {
+    s_iq_w           = 0u;
+    s_burst.armed    = false;
+    s_burst.ready    = false;
+    s_burst.filled   = 0u;
+}
+
+/* Adopt the effective zoom stage count. Every stage is reset on a change, so
+ * a stage re-enabled later cannot resume with state from the old stream. Any
+ * change invalidates the accumulated data, which is at the previous rate. */
 static void zoom_reconfigure(void) {
     uint8_t  want = zoom_effective();
     uint32_t key;
@@ -268,11 +288,9 @@ static void zoom_reconfigure(void) {
     }
 
     key = Bsp_Irq_SaveLow();
-    if (want > s_zoom_active) {
-        zoom_reset_stages(s_zoom_active, want);
-    }
+    zoom_reset_stages(0u, SDR_SPECTRUM_ZOOM_MAX_STAGES);
     s_zoom_active = want;
-    s_iq_w        = 0u;
+    acquisition_reset_locked();
     s_noise_skip  = SDR_SPECTRUM_NOISE_SKIP_FRAMES;
     s_noise_warm  = false;
     Bsp_Irq_RestoreLow(key);
@@ -290,9 +308,9 @@ void Sdr_Spectrum_SetFftdec(uint8_t fftdec) {
     if (fftdec > DRV_FPGA_FFTDEC_MAX) {
         fftdec = DRV_FPGA_FFTDEC_MAX;
     }
-    /* RX value only, stored as a request: the active rate and the bin mapping
-     * change when the driver commits the raw epoch, so the scale never runs
-     * ahead of the hardware. In TX the display keeps the TX offset and TX
+    /* Effective RX value only, stored as a request: the active rate and the bin
+     * mapping change when the driver commits the raw epoch, so the scale never
+     * runs ahead of the hardware. In TX the display keeps the TX offset and TX
      * fftdec, so a host rate change while transmitting does not disturb it. */
     if (fftdec != s_pending_fftdec) {
         s_pending_fftdec = fftdec;
@@ -324,11 +342,11 @@ int Sdr_Spectrum_SetFftSize(uint16_t n) {
     }
 
     /* The accumulator and the noise statistics were gathered at the previous
-     * sample rate/grid; drop them. The zoom cascade input rate is unchanged, so
+     * window length; drop them. The zoom cascade input rate is unchanged, so
      * its IIR state is kept. */
     key = Bsp_Irq_SaveLow();
     s_fft_size   = n;
-    s_iq_w       = 0u;
+    acquisition_reset_locked();
     s_noise_skip = SDR_SPECTRUM_NOISE_SKIP_FRAMES;
     s_noise_warm = false;
     Bsp_Irq_RestoreLow(key);
@@ -349,20 +367,27 @@ uint8_t Sdr_Spectrum_Get_Bw_Exp(void) {
 }
 
 void Sdr_Spectrum_NotifyRetune(void) {
+    uint32_t key = Bsp_Irq_SaveLow();
+
     s_noise_hold = SDR_SPECTRUM_NOISE_RETUNE_FRAMES;
+    if (!s_tx_mode) {
+        acquisition_reset_locked();
+    }
+    Bsp_Irq_RestoreLow(key);
 }
 
 void Sdr_Spectrum_SetTxMode(bool tx) {
     uint32_t key = Bsp_Irq_SaveLow();
 
     s_tx_mode = tx;
+    acquisition_reset_locked();
     if (tx) {
-        /* Drop RX accumulation; the TX signal is fed by AppendTx. */
-        s_iq_w           = 0u;
+        /* The TX signal is fed by AppendTx. */
         s_resync_pending = false;
     } else {
         /* The next Process call resyncs to the raw ring write position instead
-         * of reading data left over from before TX. */
+         * of reading data left over from before TX, with fresh zoom state. */
+        zoom_reset_stages(0u, SDR_SPECTRUM_ZOOM_MAX_STAGES);
         s_resync_pending = true;
     }
     Bsp_Irq_RestoreLow(key);
@@ -466,6 +491,33 @@ static void spectrum_append(uint32_t from,
     s_iq_w = base + 2u * out_len;
 }
 
+static void burst_copy(uint32_t from, uint32_t count, uint32_t generation) {
+    uint32_t nfft   = s_fft_size;
+    uint32_t filled = s_burst.filled;
+    uint32_t need   = nfft - filled;
+
+    if (count > need) {
+        count = need;
+    }
+    for (uint32_t n = 0u; n < count; ++n) {
+        uint32_t idx = (from + n) & (DRV_FPGA_RAW_WINDOW_SAMPLES - 1u);
+
+        s_burst_i[filled + n] = s_raw_iq->i[idx];
+        s_burst_q[filled + n] = s_raw_iq->q[idx];
+    }
+    filled        += count;
+    s_raw_r_total += count;
+    if (filled >= nfft) {
+        s_burst.filled     = 0u;
+        s_burst.armed      = false;
+        s_burst.ready      = true;
+        s_burst.generation = generation;
+        App_Scheduler_Notify(APP_SCHED_EV_SPECTRUM_CALC);
+    } else {
+        s_burst.filled = filled;
+    }
+}
+
 void Sdr_Spectrum_Process(void) {
     DrvFpgaRawEpoch epoch;
     uint32_t        delta;
@@ -488,7 +540,7 @@ void Sdr_Spectrum_Process(void) {
         s_raw_gen_seen   = epoch.generation;
         s_active_fftdec  = epoch.fftdec;
         s_raw_r_total    = epoch.valid_from;
-        s_iq_w           = 0u;
+        acquisition_reset_locked();
         zoom_reset_stages(0u, s_zoom_active);
         /* valid_from already excludes the post-switch transient, so the noise
          * estimator seeds on the first full frame instead of skipping one. */
@@ -510,13 +562,23 @@ void Sdr_Spectrum_Process(void) {
     }
 
     count = delta - SDR_SPECTRUM_RAW_LAG;
+    if (s_zoom_active == 0u) {
+        if (!s_burst.armed) {
+            /* Idle: keep the read cursor at the newest valid sample so the next
+             * armed capture never starts with data overwritten while waiting. */
+            s_raw_r_total += count;
+            return;
+        }
+        burst_copy(s_raw_r_total, count, epoch.generation);
+        return;
+    }
+
     /* The zoom cascade decimates by 2 per stage anchored on the block it is
      * handed (Sdr_IirDecim_Process keeps every 2nd sample from the block start),
      * so the decimation grid only stays uniform while each appended block is a
      * multiple of 2^stages. A single sample of block-to-block jitter (lost or
      * doubled FPGA tick) shifts the grid and splatters the FFT. Round the block
-     * down and leave the sub-grid remainder in the ring for the next call; at
-     * zoom 0 the alignment is 1 and this is a no-op. */
+     * down and leave the sub-grid remainder in the ring for the next call. */
     count -= count % (1u << s_zoom_active);
     if (count == 0u) {
         return;
@@ -611,7 +673,7 @@ static void noise_update(void) {
     s_noise_valid = true;
 }
 
-static void spectrum_calc(float *buf) {
+static void spectrum_calc(float *buf, bool full) {
     bool  tx     = s_tx_mode;
     /* Each fftdec step and each zoom stage halves the sample rate, so the
      * per-bin power of the decimated stream drops by a factor of two;
@@ -637,58 +699,123 @@ static void spectrum_calc(float *buf) {
         v += offset;
         s_db[(i + s_fft_size / 2) & (s_fft_size - 1)] = v;
     }
-    /* S-meter and noise floor are RX measurements; in TX keep the last RX
-     * values and mark the noise estimate invalid for the AGC fallback. Only
-     * full frames reach here, so every published frame is a valid
-     * measurement. */
+    /* S-meter and noise floor are RX measurements; an incomplete window is for
+     * display only and must not pull them down. In TX keep the last RX values
+     * and mark the noise estimate invalid for the AGC fallback. */
     if (!tx) {
-        float p = 0.0f;
-        for (size_t i = s_bin_from; i <= s_bin_to; i++) {
-            p += s_raw[i];
-        }
-        if (p == 0.0f) {
-            p = 1e-4f;
-        }
-        s_meter = Sdr_Pow2Db(p) + SDR_SPECTRUM_RX_DB_OFFSET +
-                  nfft_corr(SDR_SPECTRUM_METER_CORR_1024);
+        if (full) {
+            float p = 0.0f;
+            for (size_t i = s_bin_from; i <= s_bin_to; i++) {
+                p += s_raw[i];
+            }
+            if (p == 0.0f) {
+                p = 1e-4f;
+            }
+            s_meter = Sdr_Pow2Db(p) + SDR_SPECTRUM_RX_DB_OFFSET +
+                      nfft_corr(SDR_SPECTRUM_METER_CORR_1024);
 
-        noise_update();
+            noise_update();
+        }
     } else {
         s_noise_valid = false;
     }
 }
 
-/* 40 ms application task: snapshot the newest window from the ring and FFT it.
- * The window slides by however many samples arrived since the last frame, so
- * when the stream is slower than one window per period consecutive frames
- * overlap. A partial window is never transformed: holding the last published
- * frame avoids the zero-padded Hann "shelf" after an epoch change, and the
- * telemetry is not notified until a full frame exists. */
-static void Sdr_Spectrum_Task(void) {
+/* Main-loop calculation handler. A burst frame is already in the linear
+ * buffer; the continuous and TX paths snapshot the newest ring window under a
+ * short interrupt mask. An incomplete continuous window is zero-padded for the
+ * display and marked not full, so the meter and noise estimate stay untouched. */
+static void spectrum_calc_event(void) {
     uint32_t key;
     uint32_t floats;
-    bool     full;
+    bool     publish = false;
+    bool     full    = true;
 
     BSP_PROF_SECTION_BEGIN(BSP_PROF_SECTION_SPECTRUM, prof_start);
 
     floats = (uint32_t)s_fft_size * 2u;
 
-    /*
-     * The audio DMA ISR (priority 1) appends to s_iq_buf and advances s_iq_w;
-     * the FPGA PE10 ISR (priority 0) only fills the raw ring. Bsp_Irq_SaveLow()
-     * masks the appender without stopping the FPGA tick. The snapshot copy is a
-     * few instructions long, so it is not heavy work under mask.
-     */
-    key  = Bsp_Irq_SaveLow();
-    full = s_iq_w >= floats;
-    if (full) {
-        iq_ring_read_last(s_fft_buf, floats);
-    }
-    Bsp_Irq_RestoreLow(key);
+    if (!s_tx_mode && s_zoom_active == 0u) {
+        uint32_t generation;
 
-    if (full) {
-        spectrum_calc(s_fft_buf);
+        key = Bsp_Irq_SaveLow();
+        publish    = s_burst.ready;
+        generation = s_burst.generation;
+        if (publish) {
+            s_burst.ready = false;
+        }
+        Bsp_Irq_RestoreLow(key);
+
+        if (publish) {
+            DrvFpgaRawEpoch epoch;
+            uint32_t        nfft = s_fft_size;
+
+            Drv_Fpga_GetRawEpoch(&epoch);
+            if (epoch.generation != generation) {
+                publish = false;
+            } else {
+                for (uint32_t n = 0u; n < nfft; ++n) {
+                    s_fft_buf[2u * n] = (float)s_burst_i[n] * Q31_MAX_INV;
+                    s_fft_buf[2u * n + 1u] =
+                        (float)s_burst_q[n] * Q31_MAX_INV;
+                }
+            }
+        }
+    } else if (s_tx_mode) {
+        key = Bsp_Irq_SaveLow();
+        publish = s_iq_w >= floats;
+        if (publish) {
+            iq_ring_read_last(s_fft_buf, floats);
+        }
+        Bsp_Irq_RestoreLow(key);
+    } else {
+        DrvFpgaRawEpoch epoch;
+        uint32_t        avail;
+        bool            valid;
+
+        key = Bsp_Irq_SaveLow();
+        avail = s_iq_w;
+        if (avail >= floats) {
+            full  = true;
+            avail = floats;
+            iq_ring_read_last(s_fft_buf, floats);
+        } else {
+            full = false;
+            memset(s_fft_buf, 0, sizeof(float) * (floats - avail));
+            iq_ring_read_last(s_fft_buf + (floats - avail), avail);
+        }
+        Drv_Fpga_GetRawEpoch(&epoch);
+        valid = (epoch.generation == s_raw_gen_seen);
+        Bsp_Irq_RestoreLow(key);
+
+        publish = valid;
+    }
+
+    if (publish) {
+        spectrum_calc(s_fft_buf, full);
         App_Scheduler_Notify(APP_SCHED_EV_SPECTRUM_READY);
+    }
+
+    BSP_PROF_SECTION_END(BSP_PROF_SECTION_SPECTRUM, prof_start);
+}
+
+/* 48 ms application tick: burst arms the next capture when the previous frame
+ * has been consumed; continuous and TX only request a calculation. The window
+ * slides by however many samples arrived since the last frame, so when the
+ * stream is slower than one window per period consecutive frames overlap. */
+static void Sdr_Spectrum_Task(void) {
+    BSP_PROF_SECTION_BEGIN(BSP_PROF_SECTION_SPECTRUM, prof_start);
+
+    if (s_tx_mode || s_zoom_active > 0u) {
+        App_Scheduler_Notify(APP_SCHED_EV_SPECTRUM_CALC);
+    } else {
+        uint32_t key = Bsp_Irq_SaveLow();
+
+        if (!s_burst.armed && !s_burst.ready) {
+            s_burst.filled = 0u;
+            s_burst.armed  = true;
+        }
+        Bsp_Irq_RestoreLow(key);
     }
 
     BSP_PROF_SECTION_END(BSP_PROF_SECTION_SPECTRUM, prof_start);
@@ -704,13 +831,17 @@ void Sdr_Spectrum_Init(void) {
 
     s_raw_iq = Drv_Fpga_GetRawWindow();
     Drv_Fpga_GetRawEpoch(&epoch);
-    s_iq_w            = 0u;
-    s_raw_r_total     = epoch.valid_from;
-    s_raw_gen_seen    = epoch.generation;
-    s_active_fftdec   = epoch.fftdec;
-    s_pending_fftdec  = epoch.fftdec;
-    s_tx_mode         = false;
-    s_resync_pending  = false;
+    s_iq_w             = 0u;
+    s_burst.armed      = false;
+    s_burst.ready      = false;
+    s_burst.filled     = 0u;
+    s_burst.generation = 0u;
+    s_raw_r_total      = epoch.valid_from;
+    s_raw_gen_seen     = epoch.generation;
+    s_active_fftdec    = epoch.fftdec;
+    s_pending_fftdec   = epoch.fftdec;
+    s_tx_mode          = false;
+    s_resync_pending   = false;
 
     s_noise_alpha = 1.0f - expf(-1.0f / (SDR_SPECTRUM_NOISE_AVG_TAU_S *
                                 ((float)1000.0f / (float)SDR_SPECTRUM_PERIOD_MS)));
@@ -732,6 +863,10 @@ void Sdr_Spectrum_Init(void) {
 
     if (App_Scheduler_Add(Sdr_Spectrum_Task, SDR_SPECTRUM_PERIOD_MS) != 0) {
         LOG_WARN("spectrum task not registered");
+    }
+    if (App_Scheduler_AddEvent(spectrum_calc_event,
+                               APP_SCHED_EV_SPECTRUM_CALC) != 0) {
+        LOG_WARN("spectrum calc not registered");
     }
 }
 
