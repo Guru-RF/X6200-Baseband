@@ -24,7 +24,8 @@
 #define SDR_SSB_TX_BLOCK_SIZE SDR_SSB_RX_BLOCK_SIZE
 #define SDR_SSB_LEVEL_BLOCK_RATE ((float)SDR_SSB_RX_RATE / (float)SDR_SSB_RX_BLOCK_SIZE)
 
-#define SDR_SSB_FILTER_NUM_STAGES SDR_IIR_STAGES_6
+#define SDR_SSB_FILTER_HIGH_NUM_STAGES SDR_IIR_STAGES_5
+#define SDR_SSB_FILTER_LOW_NUM_STAGES SDR_IIR_STAGES_3
 
 /* S-meter tap: short EMA on the per-block in-band power, peak-held between
  * meter reads. */
@@ -40,16 +41,16 @@
 static arm_biquad_casd_df1_inst_f32 s_lpf;
 static volatile uint32_t s_lpf_id;
 static uint32_t s_lpf_freq[2];
-static float s_lpf_coeffs[2][SDR_SSB_FILTER_NUM_STAGES * 5];
-static float s_lpf_state[SDR_SSB_FILTER_NUM_STAGES * 4];
+static float s_lpf_coeffs[2][SDR_SSB_FILTER_HIGH_NUM_STAGES * 5];
+static float s_lpf_state[SDR_SSB_FILTER_HIGH_NUM_STAGES * 4];
 
 
 /* HPF filter */
 static arm_biquad_casd_df1_inst_f32 s_hpf;
 static volatile uint32_t s_hpf_id;
 static uint32_t s_hpf_freq[2];
-static float s_hpf_coeffs[2][SDR_SSB_FILTER_NUM_STAGES * 5];
-static float s_hpf_state[SDR_SSB_FILTER_NUM_STAGES * 4];
+static float s_hpf_coeffs[2][SDR_SSB_FILTER_LOW_NUM_STAGES * 5];
+static float s_hpf_state[SDR_SSB_FILTER_LOW_NUM_STAGES * 4];
 
 /* Squelch metric: two fixed band-pass filters on the pre-IIR tap, and the
  * per-block metric published to the squelch (ISR, same pass as the demod). */
@@ -100,7 +101,7 @@ static void update_lpf(void) {
             .edge = SDR_IIR_EDGE_NOISE_BW,
             .f_edge_hz = s_state.filter_high,
             .fs_hz = (float)(SDR_SSB_RX_RATE),
-            .stages = SDR_SSB_FILTER_NUM_STAGES,
+            .stages = SDR_SSB_FILTER_HIGH_NUM_STAGES,
             .type = SDR_IIR_TYPE_LPF
         };
         uint8_t stages;
@@ -138,7 +139,7 @@ static void update_hpf(void) {
             .edge = SDR_IIR_EDGE_NOISE_BW,
             .f_edge_hz = s_state.filter_low,
             .fs_hz = (float)(SDR_SSB_RX_RATE),
-            .stages = SDR_SSB_FILTER_NUM_STAGES,
+            .stages = SDR_SSB_FILTER_LOW_NUM_STAGES,
             .type = SDR_IIR_TYPE_HPF
         };
         uint8_t stages;
@@ -232,9 +233,9 @@ void Sdr_SSB_Init(void)
     s_hpf_id = 0;
     s_state.filter_high = 2900;
     s_state.filter_low = 300;
-    arm_biquad_cascade_df1_init_f32(&s_lpf, SDR_SSB_FILTER_NUM_STAGES,
+    arm_biquad_cascade_df1_init_f32(&s_lpf, SDR_SSB_FILTER_HIGH_NUM_STAGES,
         s_lpf_coeffs[s_lpf_id], s_lpf_state);
-    arm_biquad_cascade_df1_init_f32(&s_hpf, SDR_SSB_FILTER_NUM_STAGES,
+    arm_biquad_cascade_df1_init_f32(&s_hpf, SDR_SSB_FILTER_LOW_NUM_STAGES,
         s_hpf_coeffs[s_hpf_id], s_hpf_state);
     update_hpf();
     update_lpf();
@@ -263,11 +264,11 @@ void Sdr_SSB_Init(void)
 static void apply_pending(void) {
     if (s_pending.lpf_reset) {
         s_pending.lpf_reset = false;
-        arm_fill_f32(0.0f, s_lpf_state, SDR_SSB_FILTER_NUM_STAGES * 4);
+        arm_fill_f32(0.0f, s_lpf_state, SDR_SSB_FILTER_HIGH_NUM_STAGES * 4);
     }
     if (s_pending.hpf_reset) {
         s_pending.hpf_reset = false;
-        arm_fill_f32(0.0f, s_hpf_state, SDR_SSB_FILTER_NUM_STAGES * 4);
+        arm_fill_f32(0.0f, s_hpf_state, SDR_SSB_FILTER_LOW_NUM_STAGES * 4);
     }
     if (s_pending.fir_reset) {
         s_pending.fir_reset = false;

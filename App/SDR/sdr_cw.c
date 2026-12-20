@@ -38,7 +38,7 @@
 #define SDR_CW_LEVEL_EMA_MS   3u
 #define SDR_CW_LEVEL_DB_OFFSET (+3.0f)
 
-#define SDR_CW_FILTER_NUM_STAGES SDR_IIR_STAGES_6
+#define SDR_CW_FILTER_NUM_STAGES SDR_IIR_STAGES_5
 #define SDR_CW_PEAK_Q_DEFAULT   2.0f
 
 /* K = lag + artificial delay. The full lag range requires K = BLOCK - 1. */

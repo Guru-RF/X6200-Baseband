@@ -81,7 +81,7 @@ FAMILIES = (
     {
         "name": "ellip",
         "symbol": "ellip",
-        "orders": (8, 10, 12),
+        "orders": (6, 8, 10, 12),
         "ripple_db": 0.02,
         "stop_db": 80.0,
         "ref_text": "0.02 dB ripple, 80 dB stopband, passband edge at 1 rad/s",

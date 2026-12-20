@@ -23,7 +23,8 @@
 
 #define LOG_TAG "app.sdr.tx"
 
-#define SDR_TX_FILTER_NUM_STAGES SDR_IIR_STAGES_4
+#define SDR_TX_FILTER_HIGH_NUM_STAGES SDR_IIR_STAGES_5
+#define SDR_TX_FILTER_LOW_NUM_STAGES SDR_IIR_STAGES_3
 
 #define SDR_TX_FILTER_LOW_DEFAULT_HZ  180u
 #define SDR_TX_FILTER_HIGH_DEFAULT_HZ 2900u
@@ -59,16 +60,16 @@ static const SdrTxPlan k_tx_plans[SDR_MOD_NFM + 1u] = {
 };
 
 static arm_biquad_casd_df1_inst_f32 s_lpf1_inst;
-static float s_lpf1_coeffs[2][SDR_TX_FILTER_NUM_STAGES * 5];
-static float s_lpf1_state[SDR_TX_FILTER_NUM_STAGES * 4];
+static float s_lpf1_coeffs[2][SDR_TX_FILTER_HIGH_NUM_STAGES * 5];
+static float s_lpf1_state[SDR_TX_FILTER_HIGH_NUM_STAGES * 4];
 
 static arm_biquad_casd_df1_inst_f32 s_lpf2_inst;
-static float s_lpf2_coeffs[2][SDR_TX_FILTER_NUM_STAGES * 5];
-static float s_lpf2_state[SDR_TX_FILTER_NUM_STAGES * 4];
+static float s_lpf2_coeffs[2][SDR_TX_FILTER_HIGH_NUM_STAGES * 5];
+static float s_lpf2_state[SDR_TX_FILTER_HIGH_NUM_STAGES * 4];
 static arm_biquad_casd_df1_inst_f32 s_hpf_inst;
 
-static float s_hpf_coeffs[2][SDR_TX_FILTER_NUM_STAGES * 5];
-static float s_hpf_state[SDR_TX_FILTER_NUM_STAGES * 4];
+static float s_hpf_coeffs[2][SDR_TX_FILTER_LOW_NUM_STAGES * 5];
+static float s_hpf_state[SDR_TX_FILTER_LOW_NUM_STAGES * 4];
 
 static volatile uint32_t s_filter_id;
 static volatile bool     s_filter_busy;
@@ -100,7 +101,7 @@ static bool tx_design_bpf(uint32_t id, uint32_t low_hz, uint32_t high_hz)
         .edge = SDR_IIR_EDGE_NOISE_BW,
         .f_edge_hz = (float)low_hz,
         .fs_hz = (float)SDR_TX_RATE_48K,
-        .stages = SDR_TX_FILTER_NUM_STAGES,
+        .stages = SDR_TX_FILTER_LOW_NUM_STAGES,
         .type  = SDR_IIR_TYPE_HPF,
     };
     uint8_t stages = 0;
@@ -114,6 +115,7 @@ static bool tx_design_bpf(uint32_t id, uint32_t low_hz, uint32_t high_hz)
     /* Setup lpf2 (final) */
     spec.f_edge_hz = (float)high_hz;
     spec.type  = SDR_IIR_TYPE_LPF;
+    spec.stages = SDR_TX_FILTER_HIGH_NUM_STAGES;
     if (Sdr_Iir_DesignEllip(&spec, s_lpf2_coeffs[id], &stages) != SDR_IIR_OK) {
         LOG_WARN("TX LPF2 design failed (%u Hz)", (unsigned)high_hz);
         return false;
@@ -131,9 +133,9 @@ static bool tx_design_bpf(uint32_t id, uint32_t low_hz, uint32_t high_hz)
 }
 
 static void reset_bpf(void) {
-    arm_fill_f32(0.0f, s_hpf_state, SDR_TX_FILTER_NUM_STAGES * 4);
-    arm_fill_f32(0.0f, s_lpf1_state, SDR_TX_FILTER_NUM_STAGES * 4);
-    arm_fill_f32(0.0f, s_lpf2_state, SDR_TX_FILTER_NUM_STAGES * 4);
+    arm_fill_f32(0.0f, s_hpf_state, SDR_TX_FILTER_LOW_NUM_STAGES * 4);
+    arm_fill_f32(0.0f, s_lpf1_state, SDR_TX_FILTER_HIGH_NUM_STAGES * 4);
+    arm_fill_f32(0.0f, s_lpf2_state, SDR_TX_FILTER_HIGH_NUM_STAGES * 4);
 }
 
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
@@ -156,11 +158,11 @@ void Sdr_Tx_Init(void)
     if (!tx_design_bpf(s_filter_id, s_filter_low_hz, s_filter_high_hz)) {
         LOG_ERROR("TX BPF design failed at init");
     }
-    arm_biquad_cascade_df1_init_f32(&s_hpf_inst, SDR_TX_FILTER_NUM_STAGES,
+    arm_biquad_cascade_df1_init_f32(&s_hpf_inst, SDR_TX_FILTER_LOW_NUM_STAGES,
                                     s_hpf_coeffs[s_filter_id], s_hpf_state);
-    arm_biquad_cascade_df1_init_f32(&s_lpf2_inst, SDR_TX_FILTER_NUM_STAGES,
+    arm_biquad_cascade_df1_init_f32(&s_lpf2_inst, SDR_TX_FILTER_HIGH_NUM_STAGES,
                                     s_lpf2_coeffs[s_filter_id], s_lpf2_state);
-    arm_biquad_cascade_df1_init_f32(&s_lpf1_inst, SDR_TX_FILTER_NUM_STAGES,
+    arm_biquad_cascade_df1_init_f32(&s_lpf1_inst, SDR_TX_FILTER_HIGH_NUM_STAGES,
                                     s_lpf1_coeffs[s_filter_id], s_lpf1_state);
 
     Sdr_Cessb_Init(s_filter_low_hz, s_filter_high_hz);
@@ -320,14 +322,18 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
 
     switch (mode) {
     case SDR_MOD_LSB:
-    case SDR_MOD_LSB_D:
         Sdr_LSB_Mod(audio_dsp, &iq);
         Sdr_Cessb_Process(&iq, true);
         break;
+    case SDR_MOD_LSB_D:
+        Sdr_LSB_Mod(audio_dsp, &iq);
+        break;
     case SDR_MOD_USB:
-    case SDR_MOD_USB_D:
         Sdr_USB_Mod(audio_dsp, &iq);
         Sdr_Cessb_Process(&iq, false);
+        break;
+    case SDR_MOD_USB_D:
+        Sdr_USB_Mod(audio_dsp, &iq);
         break;
     case SDR_MOD_CW:
     case SDR_MOD_CWR:

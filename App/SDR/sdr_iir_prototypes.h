@@ -306,6 +306,60 @@ static const float sdr_cheby2_hpf12_noise[65] = {
     0.5f,
 };
 
+/* sdr_ellip_lpf6: order 6 LPF, 0.02 dB ripple, 80 dB stopband, passband edge at 1 rad/s */
+static const float sdr_ellip_lpf6[3][6] = {
+    {6.12831388f, 0.0f, 1.0f, 0.472415304f, 1.20640003f, 1.0f},
+    {10.9826136f, 0.0f, 1.0f, 0.892880171f, 0.804480359f, 1.0f},
+    {0.00786610119f, 0.0f, 0.0001f, 1.25802449f, 0.269222871f, 1.0f},
+};
+
+/* sdr_ellip_hpf6: order 6 HPF, 0.02 dB ripple, 80 dB stopband, passband edge at 1 rad/s */
+static const float sdr_ellip_hpf6[3][6] = {
+    {0.0127127782f, 0.0f, 1.0f, 2.11678155f, 2.55368532f, 1.0f},
+    {0.0910530079f, 0.0f, 1.0f, 0.794897085f, 0.214004475f, 1.0f},
+    {0.162801724f, 0.0f, 0.997700064f, 1.11997111f, 0.900994765f, 1.0f},
+};
+
+static const float sdr_ellip_lpf6_noise[65] = {
+    0.0f, 0.00674957002f, 0.0135012872f, 0.0202572861f,
+    0.0270197012f, 0.0337906596f, 0.0405722792f, 0.047366666f,
+    0.0541759157f, 0.0610020967f, 0.0678472613f, 0.0747134408f,
+    0.0816026495f, 0.088516858f, 0.0954580091f, 0.102428009f,
+    0.109428742f, 0.116462062f, 0.12352971f, 0.130633506f,
+    0.137775071f, 0.144956086f, 0.152178137f, 0.159442724f,
+    0.166751307f, 0.17410527f, 0.181505917f, 0.188954467f,
+    0.196452115f, 0.203999847f, 0.211598662f, 0.219249376f,
+    0.226952805f, 0.234709548f, 0.242520132f, 0.250384963f,
+    0.258304315f, 0.266278388f, 0.274307128f, 0.282390449f,
+    0.290528047f, 0.298719574f, 0.306964421f, 0.315261887f,
+    0.323611121f, 0.332011119f, 0.340460776f, 0.348958789f,
+    0.357503772f, 0.366094254f, 0.374728661f, 0.383405373f,
+    0.392122796f, 0.400879398f, 0.409673805f, 0.418504918f,
+    0.427372086f, 0.436275336f, 0.445215706f, 0.454195721f,
+    0.463220037f, 0.472296422f, 0.48143724f, 0.490661813f,
+    0.5f,
+};
+
+static const float sdr_ellip_hpf6_noise[65] = {
+    0.0f, 0.00933818701f, 0.0185627601f, 0.0277035776f,
+    0.0367799627f, 0.0458042794f, 0.0547842943f, 0.0637246635f,
+    0.0726279144f, 0.0814950822f, 0.0903261953f, 0.099120602f,
+    0.107877204f, 0.116594627f, 0.125271339f, 0.133905746f,
+    0.142496228f, 0.151041211f, 0.159539224f, 0.167988881f,
+    0.176388879f, 0.184738113f, 0.193035579f, 0.201280426f,
+    0.209471953f, 0.217609551f, 0.225692872f, 0.233721612f,
+    0.241695685f, 0.249615037f, 0.257479868f, 0.265290452f,
+    0.273047195f, 0.280750624f, 0.288401338f, 0.296000153f,
+    0.303547885f, 0.311045533f, 0.318494083f, 0.32589473f,
+    0.333248693f, 0.340557276f, 0.347821863f, 0.355043914f,
+    0.362224929f, 0.369366494f, 0.37647029f, 0.383537938f,
+    0.390571258f, 0.397571991f, 0.404541991f, 0.411483142f,
+    0.41839735f, 0.425286559f, 0.432152739f, 0.438997903f,
+    0.445824084f, 0.452633334f, 0.459427721f, 0.46620934f,
+    0.472980299f, 0.479742714f, 0.486498713f, 0.49325043f,
+    0.5f,
+};
+
 /* sdr_ellip_lpf8: order 8 LPF, 0.02 dB ripple, 80 dB stopband, passband edge at 1 rad/s */
 static const float sdr_ellip_lpf8[4][6] = {
     {2.34300086f, 0.0f, 1.0f, 0.313713938f, 0.988378134f, 1.0f},
@@ -505,12 +559,13 @@ typedef struct {
     float        level_att_db;   /* attenuation at the LPF ENBW, positive dB */
 } SdrIirProto;
 
-static const SdrIirProto sdr_iir_protos[8] = {
+static const SdrIirProto sdr_iir_protos[9] = {
     {SDR_IIR_FAMILY_CHEBY2, 2u, &sdr_cheby2_lpf4[0][0], &sdr_cheby2_hpf4[0][0], &sdr_cheby2_lpf4_noise[0], &sdr_cheby2_hpf4_noise[0], 8.32924093f, 0.12005896f, 0.806109796f, 1.30560658f, 3.47417287f},  /* SDR_IIR_STAGES_2 */
     {SDR_IIR_FAMILY_CHEBY2, 3u, &sdr_cheby2_lpf6[0][0], &sdr_cheby2_hpf6[0][0], &sdr_cheby2_lpf6_noise[0], &sdr_cheby2_hpf6_noise[0], 3.33029491f, 0.300273708f, 0.86480302f, 1.18121311f, 3.28380155f},  /* SDR_IIR_STAGES_3 */
     {SDR_IIR_FAMILY_CHEBY2, 4u, &sdr_cheby2_lpf8[0][0], &sdr_cheby2_hpf8[0][0], &sdr_cheby2_lpf8_noise[0], &sdr_cheby2_hpf8_noise[0], 2.15977324f, 0.46301157f, 0.900628693f, 1.12214895f, 3.17174348f},  /* SDR_IIR_STAGES_4 */
     {SDR_IIR_FAMILY_CHEBY2, 5u, &sdr_cheby2_lpf10[0][0], &sdr_cheby2_hpf10[0][0], &sdr_cheby2_lpf10_noise[0], &sdr_cheby2_hpf10_noise[0], 1.70067047f, 0.588003388f, 0.924728004f, 1.08765662f, 3.09671119f},  /* SDR_IIR_STAGES_5 */
     {SDR_IIR_FAMILY_CHEBY2, 6u, &sdr_cheby2_lpf12[0][0], &sdr_cheby2_hpf12[0][0], &sdr_cheby2_lpf12_noise[0], &sdr_cheby2_hpf12_noise[0], 1.471444f, 0.679604523f, 0.941599409f, 1.06559577f, 3.04442333f},  /* SDR_IIR_STAGES_6 */
+    {SDR_IIR_FAMILY_ELLIP, 3u, &sdr_ellip_lpf6[0][0], &sdr_ellip_hpf6[0][0], &sdr_ellip_lpf6_noise[0], &sdr_ellip_hpf6_noise[0], 2.39872863f, 0.416887508f, 1.15754172f, 0.830338444f, 3.68860777f},  /* SDR_IIR_STAGES_3 */
     {SDR_IIR_FAMILY_ELLIP, 4u, &sdr_ellip_lpf8[0][0], &sdr_ellip_hpf8[0][0], &sdr_ellip_lpf8_noise[0], &sdr_ellip_hpf8_noise[0], 1.5087523f, 0.662799322f, 1.07105065f, 0.888547159f, 3.79493302f},  /* SDR_IIR_STAGES_4 */
     {SDR_IIR_FAMILY_ELLIP, 5u, &sdr_ellip_lpf10[0][0], &sdr_ellip_hpf10[0][0], &sdr_ellip_lpf10_noise[0], &sdr_ellip_hpf10_noise[0], 1.21547749f, 0.82272194f, 1.03413897f, 0.916035768f, 4.12567156f},  /* SDR_IIR_STAGES_5 */
     {SDR_IIR_FAMILY_ELLIP, 6u, &sdr_ellip_lpf12[0][0], &sdr_ellip_hpf12[0][0], &sdr_ellip_lpf12_noise[0], &sdr_ellip_hpf12_noise[0], 1.09721906f, 0.911395034f, 1.01727935f, 0.929158773f, 4.91634896f},  /* SDR_IIR_STAGES_6 */
