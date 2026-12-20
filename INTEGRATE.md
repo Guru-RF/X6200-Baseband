@@ -52,14 +52,21 @@ Command words:
 
 ## 3. Detecting the base
 
-- In `hw_start()` (src/hw/x6200/hw_x6200.c), after the version string: read 12 bytes at 0x4008 with `base_read()`.
-- **Extended base:** layout version >= 1 and rate 24000. Then set a flag, say `ext_page`, and add
-  `HW_CAP_CESSB` (and later `HW_CAP_TX_FILTER`) to `hw_caps()`.
-- **Xiegu base:** the read fails, or returns anything else. Keep today's behaviour exactly.
+- In `hw_start()` (src/hw/x6200/hw_x6200.c), after the version string: read 12 bytes at 0x4008 with `base_read()`,
+  up to 3 tries.
+- **Extended base:** layout version == 1 (no other: the firmware changes the number when the words change) and rate
+  24000. Then `ext.present` is set and `hw_caps()` has `HW_CAP_CESSB` (and later `HW_CAP_TX_FILTER`).
+- **Xiegu base:** the read is answered with anything else. Keep today's behaviour exactly; nothing is written.
+- **Read not answered** (Xiegu's base NAKing, or a transfer gone wrong on gdyuldin's):
+  - Treated as Xiegu's for now.
+  - The info block is read once more with each of the next 10 keepalive blocks, until one is answered. Reads only,
+    never a write.
+  - CESSB settings that arrive meanwhile are kept and sent when the page is found; `hw_caps()` has `HW_CAP_CESSB`
+    from then on.
 - The read is harmless on Xiegu's firmware: it answers the address with its own map or NAKs. Check this on a 1.0.8
-  base before merging.
+  base before merging (at most 13 reads at a start when it NAKs).
 
-## 4. CESSB control (the required part)
+## 4. CESSB control (the required part; implemented in Guru-RF/OpenX6X00 branch `ai/x6200-bbfw-cessb`)
 
 The base's default stays as it is: **on, +2.0 dB**. OpenX6X00 must not switch it off behind the user's back.
 
@@ -74,6 +81,13 @@ The base's default stays as it is: **on, +2.0 dB**. OpenX6X00 must not switch it
      write applies zeros to the other words) would otherwise turn off the CW peak and the stream audio routes.
    - Words 8..63 have no handler and can be left out.
    - Respect `held` (no writes while the flash tool owns the base), like every other write in the file.
+   - Word 1 carries a count in bits 16..23, one up with every magic sent (the base reads only bit 0 and bits
+     8..15). Without it, a word that reached a closed page (base restarted unnoticed) is remembered but not
+     applied, and the same word after the magic is skipped. Ask Georgy to keep bits 16..23 unused, or to not store
+     words written to a closed page.
+   - No block is sent before both on/off and level have come in at a GUI start.
+   - A setting made while the base is lent to the flasher is kept, and sent with the first keepalive after it is
+     given back.
 3. **After every base start** (GUI start, `hw_bb_reset`, after a flash): send the magic and the current CESSB word
    again. The base has forgotten them.
 4. **GUI.** The CESSB card (settings_window.cpp, TX CAL page, `caps & HW_CAP_CESSB`) appears on the X6200 with this
@@ -102,22 +116,27 @@ The base's default stays as it is: **on, +2.0 dB**. OpenX6X00 must not switch it
       equal within 0.3 dB when back on.
 - [ ] Settings survive a base reset and a GUI restart (CESSB state re-sent; check with the two-tone power).
 - [ ] Guru-RF/X6200-Baseband#2 (partial-write fix) in the released base, or the whole-block write kept.
+- [ ] The CESSB speech skirt (section 7) understood with Georgy, and fixed or accepted, before CESSB ships on by
+      default.
 - [ ] Remaining bench items from #1: TX0 (10 dB step), TX8 harmonics (wiring D), 10 m with CESSB off.
 - [ ] Review findings `docs/review-x6200_bb_fw-v1.2.4.md` A/B/C triaged with Georgy (gdyuldin/x6200_bb_fw #6-#8):
       no open TX-safety item.
 - [ ] User documentation: what the base is, how to install it and how to go back to Xiegu 1.0.8.
 - [ ] Separate from this work: the X6100 r13 license question.
 
-## 7. Bench reference (2026-12-20, X6200, OpenX6X00 0.3.15, base 1.2.4, 3 W into a dummy load)
+## 7. Bench reference (2026-12-20, X6200, OpenX6X00 0.3.15, base 1.2.4, dummy load, coupler corrected)
 
-- **Below the clip point:** CESSB on is +2 dB of gain and nothing else. IMD, opposite sideband, carrier and splatter
-  match "off at equal PEP" within 0.3 dB.
-- **Overdriven:**
-  - PAPR 1.49 vs 1.98 dB (two-tone); 9.2 vs 10.5 dB (speech).
-  - Average power +0.55 / +1.4 dB.
-  - Adjacent-channel power unchanged.
-  - In-band IMD3 -13.8 vs -18.8 dBc.
+Power: 1 W on 20 m and 10 m, 0.5 W on 160/80/40 m, because at 3 W the Red Pitaya's input would clip. Full figures
+are in #1.
+
+- **Below the clip point:** CESSB on is +2 dB of gain and nothing else. IMD, opposite sideband, carrier and
+  adjacent power match "off at equal PEP" within 0.4 dB; on vs on again within 0.2 dB.
+- **Overdriven two-tone (1500/1800):** PAPR 1.44 vs 2.00 dB, average +0.64 dB, adjacent unchanged, in-band IMD3
+  -13.7 vs -18.9 dBc.
+- **Overdriven speech, an open finding:** at equal average power and equal PEP, CESSB on has 3.4-3.7 dB more
+  adjacent-channel power (-39.3/-42.1 vs -42.7/-45.8 dBc). It is a broad skirt 5-7 dB up on both sides of the
+  channel. It comes from the clipping, not the ALC.
 - **Key-down after a full-level burst:** no leftover.
-- **CW:** 1.8 ms rise, no overshoot.
-- **Coupler caveat:** these runs had the coupler's IN and OUT swapped (the coupled port saw the reflected direction).
-  They are being repeated with the coupler the right way round; the updated figures go in #1.
+- **CW:** 1.8 ms rise, no overshoot, skirts -78 dBc at 2-3 kHz.
+- **IMD3 at 700/1900 per band:** -47.7 / -53.1 / -46.6 / -39.8 / -31.0 dBc (160/80/40/20/10 m). 10 m is the PA's
+  weak band.
