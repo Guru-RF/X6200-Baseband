@@ -1,0 +1,39 @@
+# Build the firmware and run the host tests on every push and pull request.
+# No hardware and no secrets: the build artifacts are the .elf/.bin/.map only
+# (no .xgf; packaging needs a key that is not in the repository).
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -C tests run
+      - name: TX-chain splatter harness (when present)
+        run: |
+          if grep -q '^run-tx:' tests/Makefile; then
+            python3 -m pip install --user numpy
+            make -C tests run-tx PYTHON=python3
+          else
+            echo "no run-tx target in this tree"
+          fi
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi ninja-build
+      - run: arm-none-eabi-gcc --version | head -1 && cmake --version | head -1
+      - run: cmake --preset Release
+      - run: cmake --build build/Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x6200_bb_fw-${{ github.sha }}
+          path: |
+            build/Release/*.elf
+            build/Release/*.bin
+            build/Release/*.map
+          if-no-files-found: error
