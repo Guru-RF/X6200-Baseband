@@ -219,6 +219,19 @@ void Sdr_Compressor_Process(float *audio, uint32_t size)
 
         SdrCompressorDelayEntry delayed = ring_get(&c->delay_ring);
         c->power_sum -= delayed.power;
+        if (c->delay_ring.r == 0u) {
+            /* Once a window, rebuild the sum from the ring. Added and subtracted
+             * powers round differently, and without this the error stays in the
+             * sum for the rest of the over: after 30 s of loud audio, silence read
+             * about -58 dB, after 2 min about -51 dB, or the sum went negative.
+             * The slot just read (the last one, as r has wrapped to 0) has left
+             * the window. One add a sample on average. */
+            float sum = 0.0f;
+            for (uint32_t k = 0u; k + 1u < c->delay_ring.size; k++) {
+                sum += c->delay_ring.data[k].power;
+            }
+            c->power_sum = sum;
+        }
         float power_mean = c->power_sum / (float)c->delay_ring.size;
 
         float rms_db;
