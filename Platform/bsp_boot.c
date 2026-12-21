@@ -1,10 +1,15 @@
 #include "bsp_boot.h"
 
+#include <stdio.h>
+
 #include "bsp_board.h"
+#include "bsp_log.h"
 #include "bsp_time.h"
 #include "bsp_uart.h"
 
 #include "stm32h7xx_hal.h"
+
+#define LOG_TAG "bsp.boot"
 
 /* Bootloader vector table base. */
 #define BSP_BOOT_BASE  0x08000000UL
@@ -99,7 +104,45 @@ static void boot_trace(uint32_t step) {
 
 #define BSP_BOOT_NVIC_WORDS 8u
 
+typedef struct {
+    uint32_t    mask;
+    const char *name;
+} BspBootResetFlag;
+
+static const BspBootResetFlag s_reset_flags[] = {
+    { RCC_RSR_LPWRRSTF,  "lpwr" },
+    { RCC_RSR_IWDG1RSTF, "iwdg" },
+    { RCC_RSR_WWDG1RSTF, "wwdg" },
+    { RCC_RSR_SFTRSTF,   "soft" },
+    { RCC_RSR_PORRSTF,   "por"  },
+    { RCC_RSR_PINRSTF,   "pin"  },
+    { RCC_RSR_BORRSTF,   "bor"  },
+    { RCC_RSR_D2RSTF,    "d2"   },
+    { RCC_RSR_D1RSTF,    "d1"   },
+    { RCC_RSR_CPURSTF,   "cpu"  },
+};
+
 static void (*s_pre_handoff_hook)(void);
+
+void Bsp_Boot_LogResetCause(void) {
+    uint32_t rsr = RCC->RSR;
+    char     names[64];
+    size_t   n = 0u;
+
+    names[0] = '\0';
+    for (size_t i = 0u; i < sizeof(s_reset_flags) / sizeof(s_reset_flags[0]);
+         i++) {
+        if ((rsr & s_reset_flags[i].mask) == 0u) {
+            continue;
+        }
+        int m = snprintf(names + n, sizeof(names) - n, "%s%s",
+                         n == 0u ? "" : ",", s_reset_flags[i].name);
+        if (m > 0 && (size_t)m < sizeof(names) - n) {
+            n += (size_t)m;
+        }
+    }
+    LOG_INFO("reset cause 0x%08X: %s", (unsigned)rsr, n != 0u ? names : "none");
+}
 
 void Bsp_Boot_SetPreHandoffHook(void (*hook)(void)) {
     s_pre_handoff_hook = hook;

@@ -58,13 +58,11 @@ int Drv_Codec_Init(void);
 int Drv_Codec_SetBlockCallback(DrvCodecBlockCb cb, void *ctx);
 /*
  * Full-duplex DMA on (TX silent until a callback fills it). An I2S DMA error
- * stops the stream and latches a fault that only Init clears: there is no
- * recovery from the driver, the application kills RF and resets the MCU.
+ * stops the stream, drops RF and logs the error; the stream can be restarted
+ * on the next mode apply.
  */
-int  Drv_Codec_Start(void);
-int  Drv_Codec_Stop(void);
-bool Drv_Codec_IsRunning(void);
-bool Drv_Codec_IsFault(void);
+int Drv_Codec_Start(void);
+int Drv_Codec_Stop(void);
 
 /* Remaining TX DMA I2S3 frames until the next reload, in stereo frames.
  * 0 when the codec is not running. */

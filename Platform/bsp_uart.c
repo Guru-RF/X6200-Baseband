@@ -79,6 +79,19 @@ int Bsp_Uart_WriteAsync(BspUart port, const uint8_t *data, uint16_t len,
     return HAL_UART_Transmit_DMA(h, data, len) == HAL_OK ? 0 : -2;
 }
 
+int Bsp_Uart_AbortTx(BspUart port) {
+    UART_HandleTypeDef *h = uart_handle(port);
+    if (h == 0) {
+        return -1;
+    }
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    s_tx_done[port] = 0;
+    s_tx_done_ctx[port] = 0;
+    __set_PRIMASK(primask);
+    return HAL_UART_AbortTransmit(h) == HAL_OK ? 0 : -2;
+}
+
 static void aux_rx_start(void) {
     if (HAL_UARTEx_ReceiveToIdle_DMA(&huart2, s_aux_dma, BSP_AUX_DMA_SIZE) ==
         HAL_OK) {

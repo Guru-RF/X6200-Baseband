@@ -202,7 +202,6 @@ static const BspPin        s_reset_pin = { CODEC_RESET_GPIO_Port,
 static DrvCodecBlockCb     s_cb;
 static void               *s_ctx;
 static volatile DrvCodecState s_state;
-static volatile bool          s_fault;
 
 static int codec_write_reg(uint8_t reg, uint8_t value) {
     const uint8_t buf[2] = { reg, value };
@@ -359,7 +358,6 @@ int Drv_Codec_Init(void) {
     if (rc != 0) {
         return rc;
     }
-    s_fault = false;
     s_state = DRV_CODEC_STATE_READY;
     LOG_INFO("aic3204 init done");
     return 0;
@@ -531,9 +529,6 @@ int Drv_Codec_Start(void) {
     if (s_state == DRV_CODEC_STATE_IDLE) {
         return -EPERM;
     }
-    if (s_state == DRV_CODEC_STATE_ERROR) {
-        return -EIO;
-    }
     if (s_state == DRV_CODEC_STATE_RUNNING) {
         return 0;
     }
@@ -547,15 +542,11 @@ int Drv_Codec_Start(void) {
         s_state = DRV_CODEC_STATE_READY;
         return -EIO;
     }
-    s_fault = false;
     s_state = DRV_CODEC_STATE_RUNNING;
     return 0;
 }
 
 int Drv_Codec_Stop(void) {
-    if (s_state == DRV_CODEC_STATE_ERROR) {
-        return -EIO;
-    }
     if (s_state == DRV_CODEC_STATE_RUNNING) {
         if (HAL_I2S_DMAStop(&hi2s3) != HAL_OK) {
             return -EIO;
@@ -563,14 +554,6 @@ int Drv_Codec_Stop(void) {
     }
     s_state = DRV_CODEC_STATE_READY;
     return 0;
-}
-
-bool Drv_Codec_IsRunning(void) {
-    return s_state == DRV_CODEC_STATE_RUNNING;
-}
-
-bool Drv_Codec_IsFault(void) {
-    return s_fault;
 }
 
 uint32_t Drv_Codec_TxDmaRemaining(void) {
@@ -609,9 +592,8 @@ void HAL_I2S_ErrorCallback(I2S_HandleTypeDef *hi2s) {
     if (hi2s != &hi2s3) {
         return;
     }
-    s_state  = DRV_CODEC_STATE_ERROR;
-    s_fault  = true;
-    Bsp_Board_RfKill();
+    s_state = DRV_CODEC_STATE_ERROR;
     (void)HAL_I2S_DMAStop(hi2s);
+    Bsp_Board_RfKill();
     LOG_ERROR("i2s3 dma error 0x%02X", (unsigned)hi2s->ErrorCode);
 }

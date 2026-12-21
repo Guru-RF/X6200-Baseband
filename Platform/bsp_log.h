@@ -28,6 +28,7 @@ int    Bsp_Log_Init(void);
 int    Bsp_Log_Print(BspLogLevel level, const char *tag, const char *fmt, ...);
 int    Bsp_Log_Write(const char *data, size_t len);
 int    Bsp_Log_WriteStr(const char *str);
+void   Bsp_Log_Flush(void);
 size_t Bsp_Log_Dropped(void);
 
 /*

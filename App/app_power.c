@@ -63,6 +63,7 @@ static void poweroff_phase0(void) {
         LOG_ERROR("nvparam save failed (%d)", rc);
     }
     (void)App_Radio_SetRadioMode(APP_RADIO_MODE_OFF);
+    Bsp_Log_Flush();
     Drv_Pmic_DropOutputs();
 }
 
@@ -85,6 +86,9 @@ static void auto_off_tick(void) {
         } else if (s_countdown_s > 0u) {
             s_countdown_s--;
         } else {
+            LOG_INFO("auto-off: %s", App_Protect_IsBattWarning()
+                                         ? "battery warning"
+                                         : "host idle");
             App_PowerOff_Request();
         }
     } else {
@@ -109,6 +113,7 @@ void App_Power_Tick(void) {
             s_key_low_ms += APP_POWER_TICK_MS;
             if (s_key_low_ms >= BOARD_POWER_KEY_OFF_MS) {
                 s_key_low_ms = 0u;
+                LOG_INFO("power key held, off requested");
                 App_PowerOff_Request();
             }
         } else {
