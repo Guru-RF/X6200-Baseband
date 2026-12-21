@@ -36,8 +36,10 @@ void Sdr_CW_SetSidetoneVolume(uint8_t cwvol);
 void Sdr_CW_SetTraining(bool training);
 
 /* Host CW timing (cmd34 qsktime_kr): qsk_ms is the TX hold-off after the last
- * element (0..1000 ms), dash_ratio_x10 is the dah/dot duration ratio in tenths
- * (25..45 = 2.5..4.5). Both are clamped to those bounds. */
+ * element, clamped to SDR_CW_QSK_TIME_MS_MIN/MAX; dash_ratio_x10 is the
+ * dah/dot duration ratio in tenths (25..45 = 2.5..4.5). */
+#define SDR_CW_QSK_TIME_MS_MIN 25u
+#define SDR_CW_QSK_TIME_MS_MAX 1000u
 void Sdr_CW_SetQskTimeAndRatio(uint32_t qsk_ms, uint32_t dash_ratio_x10);
 
 /* RX peaking filter on the demodulated CW audio, centred on the key tone.

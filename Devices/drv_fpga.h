@@ -256,4 +256,6 @@ uint32_t Drv_Fpga_TxWrite(const int32_t *i, const int32_t *q, uint32_t count);
 /* Drop unread TX staging samples; safe from main-loop and I2S ISR contexts,
  * not from the PE10 ISR. */
 void     Drv_Fpga_TxFlush(void);
+/* Number of staged TX samples not yet emitted by the PE10 tick. */
+uint32_t Drv_Fpga_TxPending(void);
 

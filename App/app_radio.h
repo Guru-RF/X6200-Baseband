@@ -29,8 +29,19 @@ typedef enum {
 #define APP_RADIO_TX_RELAY_SETTLE_MS 120u
 
 int          App_Radio_Init(void);
+/*
+ * Normal TX -> RX goes through a graceful exit (output ramp, staging drain,
+ * transport delay) and keeps GetRadioMode() == TX until the RX commit
+ * completes. Emergency paths (EmergencyTxOff, ForceRx, power-off, IAP, faults)
+ * bypass it and kill RF immediately.
+ */
 int          App_Radio_SetRadioMode(AppRadioMode mode);
 AppRadioMode App_Radio_GetRadioMode(void);
+/* True while a normal TX exit is in progress (radio still reports TX). */
+bool         App_Radio_TxExitPending(void);
+/* Abort a pending graceful exit before the RX commit: the ramp returns to
+ * unity and TX stays keyed. Main-loop context. */
+void         App_Radio_CancelTxExit(void);
 
 /* Frames (48 kHz) the CW keyer must still hold the start of the first element
  * after requesting TX: the relay/analog path settle window when the LPF band

@@ -107,9 +107,9 @@ void App_RadioState_SetCwPaddleMode(SdrCwPaddleMode mode);
 void App_RadioState_SetCwVol(uint8_t cwvol);
 void App_RadioState_SetCwTrain(bool training);
 /*
- * CW timing from hostlink cmd34: qsk_time in ms (0..1000) and the dah/dot
- * duration ratio in tenths (25..45 = 2.5..4.5). Out-of-range values are
- * clamped to those bounds.
+ * CW timing from hostlink cmd34: qsk_time in ms and the dah/dot duration ratio
+ * in tenths. Out-of-range values are clamped to SDR_CW_QSK_TIME_MS_MIN/MAX and
+ * the ratio bounds (25..45 = 2.5..4.5).
  */
 void App_RadioState_SetCwQskTimeAndRatio(uint32_t qsk_ms,
                                          uint32_t dash_ratio_x10);

@@ -1043,7 +1043,18 @@ void Drv_Fpga_TxFlush(void) {
 
     s_tx.rd = s_tx.wr;
     Bsp_Irq_Restore(primask);
-    // TODO: Check for TX reset
+}
+
+uint32_t Drv_Fpga_TxPending(void) {
+    uint32_t rd;
+    uint32_t wr;
+    uint32_t primask = Bsp_Irq_Save();
+
+    rd = s_tx.rd;
+    wr = s_tx.wr;
+    Bsp_Irq_Restore(primask);
+    return (wr >= rd) ? (wr - rd)
+                      : (DRV_FPGA_TX_STAGING_SAMPLES - rd + wr);
 }
 
 void Drv_Fpga_RequestStatus(void) {

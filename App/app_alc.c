@@ -268,6 +268,7 @@ typedef struct {
 
 typedef struct {
     volatile float    tx_ramp;
+    float             applied; /* ramp value applied by the last TX block */
     volatile bool     tx_ramp_active;
     volatile bool     armed;   /* ramp started this transmission */
     volatile uint32_t pos;     /* scans into the ramp, for the raised-cosine shape */
@@ -1007,6 +1008,7 @@ void App_Alc_Init(void) {
     s_measure.pred_pow_avg  = 0.0f;
     s_measure.gain_avg      = 1.0f;
     s_tx_ramp.tx_ramp        = 1.0f;
+    s_tx_ramp.applied        = 1.0f;
     s_tx_ramp.tx_ramp_active = false;
     s_tx_ramp.armed          = false;
     s_tx_ramp.pos            = 0u;
@@ -1333,6 +1335,7 @@ void App_Alc_NotifyTxStart(void) {
     s_tx_ramp.steps          = (s_k.k_valid && cw) ? APP_ALC_TX_RAMP_STEPS_SHORT
                                                    : APP_ALC_TX_RAMP_STEPS_LONG;
     s_tx_ramp.tx_ramp        = 0.0f;
+    s_tx_ramp.applied        = 0.0f;
     s_tx_ramp.tx_ramp_active = false;
     s_tx_ramp.armed          = false;
     s_tx_ramp.pos            = 0u;
@@ -1367,6 +1370,7 @@ void App_Alc_NotifyTxStop(void) {
     }
     alc_k_ratio_track();
     s_tx_ramp.tx_ramp        = 1.0f;
+    s_tx_ramp.applied        = 1.0f;
     s_tx_ramp.tx_ramp_active = false;
     s_tx_ramp.armed          = false;
     Bsp_Irq_Restore(irq);
@@ -1554,9 +1558,12 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
     float    target_w;
     float    g_cal;
     float    base_layers;
-    float    g_base_rel;
-    float    tx_ramp;
+    float    ramp_from;
+    float    ramp_to;
+    float    ramp_step;
+    float    ramp_mid;
     float    out_base;
+    float    pred_peak_base_sq = 0.0f;
     float    p_thresh = 0.0f;
     float    k_used;
     float    fwd;
@@ -1613,8 +1620,10 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
     }
 
     base_layers = alc_base_limiter(&base_layer);
-    tx_ramp     = s_tx_ramp.tx_ramp;
-    g_base_rel  = base_layers * tx_ramp;
+    ramp_from   = s_tx_ramp.applied;
+    ramp_to     = s_tx_ramp.tx_ramp;
+    ramp_step   = (ramp_to - ramp_from) / count_f;
+    ramp_mid    = 0.5f * (ramp_from + ramp_to);
     out_base    = k_mod * s_band_state.level_scale * g_cal;
     target_w    = (float)s_setpoint.limit_mw * 0.001f;
     k_used      = alc_k_used();
@@ -1637,7 +1646,11 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
         float g_req_del;
         float g_fast_eff;
         float g_rel;
+        float g_rel_base;
         float g_total;
+        float g_total_base;
+        float ramp;
+        float p_base_out;
 
         if (g_req_new < s_tx_f.g_smooth) {
             s_tx_f.g_smooth += s_tx_f.fast_attack_alpha *
@@ -1675,11 +1688,17 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
         if (g_fast_eff < g_fast_min) {
             g_fast_min = g_fast_eff;
         }
+        ramp = ramp_from + ramp_step * (float)(idx + 1u);
         g_rel = g_fast_eff;
-        if (g_base_rel < g_rel) {
-            g_rel = g_base_rel;
+        if (base_layers * ramp < g_rel) {
+            g_rel = base_layers * ramp;
         }
-        g_total = g_cal * g_rel;
+        g_rel_base = g_fast_eff;
+        if (base_layers < g_rel_base) {
+            g_rel_base = base_layers;
+        }
+        g_total      = g_cal * g_rel;
+        g_total_base = g_cal * g_rel_base;
 
         i[idx] = di * out_base * g_rel;
         q[idx] = dq * out_base * g_rel;
@@ -1692,17 +1711,24 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
                 pred_peak_sq = p_pred_out;
             }
         }
+        p_base_out = p_del * g_total_base * g_total_base;
+        if (p_base_out > pred_peak_base_sq) {
+            pred_peak_base_sq = p_base_out;
+        }
         out_gain_sum += g_total;
         out_rel_sum  += g_rel;
     }
+    s_tx_ramp.applied = ramp_to;
 
     /* Everything below works in the power domain: iq_pow_pk is the emitted block
      * peak power and iq_pow_avg_blk its mean power, both read straight from the
-     * delayed IQ sums (i*i + q*q) with no sqrt. */
+     * delayed IQ sums (i*i + q*q) with no sqrt. The ramp probe model uses the
+     * block-midpoint ramp so a sample-interpolated edge stays time-aligned. */
     iq_pow_pk      = peak_sq;
     iq_pow_avg_blk = sum_sq / count_f;
     s_measure.iq_pow_pk    = iq_pow_pk;
-    s_measure.drive_pow_pk = k_mod * k_mod * pred_peak_sq;
+    s_measure.drive_pow_pk = k_mod * k_mod * pred_peak_base_sq *
+                             ramp_mid * ramp_mid;
 
     /* Arm the soft-start ramp on the first emitted block that carries drive, as
      * the look-ahead line holds one block before the signal reaches the output. */

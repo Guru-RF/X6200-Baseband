@@ -787,8 +787,10 @@ void App_RadioState_SetCwQskTimeAndRatio(uint32_t qsk_ms,
         LOG_ERROR("set cw qsk/ratio outside staged edit");
         return;
     }
-    if (qsk_ms > 1000u) {
-        qsk_ms = 1000u;
+    if (qsk_ms < SDR_CW_QSK_TIME_MS_MIN) {
+        qsk_ms = SDR_CW_QSK_TIME_MS_MIN;
+    } else if (qsk_ms > SDR_CW_QSK_TIME_MS_MAX) {
+        qsk_ms = SDR_CW_QSK_TIME_MS_MAX;
     }
     if (dash_ratio_x10 < 25u) {
         dash_ratio_x10 = 25u;

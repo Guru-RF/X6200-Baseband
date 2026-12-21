@@ -1023,8 +1023,10 @@ void Sdr_CW_SetTraining(bool training)
 
 void Sdr_CW_SetQskTimeAndRatio(uint32_t qsk_ms, uint32_t dash_ratio_x10)
 {
-    if (qsk_ms > 1000u) {
-        qsk_ms = 1000u;
+    if (qsk_ms < SDR_CW_QSK_TIME_MS_MIN) {
+        qsk_ms = SDR_CW_QSK_TIME_MS_MIN;
+    } else if (qsk_ms > SDR_CW_QSK_TIME_MS_MAX) {
+        qsk_ms = SDR_CW_QSK_TIME_MS_MAX;
     }
     if (dash_ratio_x10 < 25u) {
         dash_ratio_x10 = 25u;

@@ -137,9 +137,9 @@ static void ptt_exti_cb(void *ctx) {
 /* ATU tune, SWR scan, calibration and the two-tone/tandem-match calibration
  * key the PA without the modulator, so they are allowed in any modulation.
  * Every other source needs a TX modulator. */
-static bool tx_mode_allowed(const AppPttStatus *st, bool scan_active) {
+static bool tx_mode_allowed(const AppPttStatus *st, bool swr_scan_active) {
     if (st->atu_tune || st->calib || st->two_tone || st->tandem_cal ||
-        scan_active) {
+        swr_scan_active) {
         return true;
     }
     return Sdr_Tx_ModeSupported(App_RadioState_GetTxMode());
@@ -167,6 +167,9 @@ static void app_ptt_evaluate(void) {
     SdrModulation tx_mode;
     uint32_t key;
     AppRadioMode mode = App_Radio_GetRadioMode();
+    bool swr_scan_active;
+    bool swr_scan_request;
+    bool tx_requested;
 
     if (App_Radio_TakeEmergencyRx() && mode == APP_RADIO_MODE_TX) {
         (void)App_Radio_SetRadioMode(APP_RADIO_MODE_RX);
@@ -181,30 +184,37 @@ static void app_ptt_evaluate(void) {
     st = s_status;
     Bsp_Irq_RestoreLow(key);
 
-    App_Radio_SetTxSource(cur);
     update_scan_output();
-    if (mode == APP_RADIO_MODE_TX && cur != s_applied_source) {
-        App_Radio_ApplyAudioForTx();
-        s_applied_source = cur;
-    }
 
     /* A tune owns the PA until it finishes; the scan must not preempt it before
      * the ATU has set its own TX source. */
-    bool scan_active  = App_Ptt_IsSwrScanActive();
-    bool scan_request = scan_active && !App_Atu_IsTuning();
-    bool request = (st.mtx && !modulation_is_cw(tx_mode)) ||
+    swr_scan_active  = App_Ptt_IsSwrScanActive();
+    swr_scan_request = swr_scan_active && !App_Atu_IsTuning();
+    tx_requested = (st.mtx && !modulation_is_cw(tx_mode)) ||
                    st.iptt || st.civptt || st.hptt || st.cwkey ||
                    st.calib || st.atu_tune || st.two_tone || st.tandem_cal ||
-                   scan_request;
+                   swr_scan_request;
 
-    if (!request) {
+    if (!tx_requested) {
         set_blocked(false);
-        s_applied_source = APP_PTT_SOURCE_NONE;
+        App_Radio_SetTxSource(cur);
         if (mode == APP_RADIO_MODE_TX) {
             (void)App_Radio_SetRadioMode(APP_RADIO_MODE_RX);
-            LOG_DEBUG("tx off (no ptt sources)");
+            LOG_DEBUG("tx exit (no ptt sources)");
+        } else {
+            s_applied_source = APP_PTT_SOURCE_NONE;
         }
         return;
+    }
+
+    if (mode == APP_RADIO_MODE_TX && App_Radio_TxExitPending()) {
+        App_Radio_CancelTxExit();
+    }
+
+    App_Radio_SetTxSource(cur);
+    if (mode == APP_RADIO_MODE_TX && cur != s_applied_source) {
+        App_Radio_ApplyAudioForTx();
+        s_applied_source = cur;
     }
 
     /* Voice recording owns the RX audio path; no source may key TX while it is
@@ -226,7 +236,7 @@ static void app_ptt_evaluate(void) {
     }
 
     if (mode == APP_RADIO_MODE_RX) {
-        if (!tx_mode_allowed(&st, scan_active)) {
+        if (!tx_mode_allowed(&st, swr_scan_active)) {
             set_blocked(true);
             LOG_DEBUG("tx refused, mode %u has no modulator",
                       (unsigned)App_RadioState_GetTxMode());
