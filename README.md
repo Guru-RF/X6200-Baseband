@@ -176,6 +176,33 @@ Neither it nor the typed mailbox defines an approved X6200 I2C extension.
 Vendor firmware and decryption keys are external dependencies. No firmware was
 flashed and no radio settings or calibration were changed.
 
+## gdyuldin's x6200_bb_fw (firmware/x6200_bb_fw)
+
+`firmware/x6200_bb_fw/` is a complete, installable X6200 base firmware by Georgy Dyuldin
+(https://github.com/gdyuldin/x6200_bb_fw, GPL-3.0). It is a git subtree, so it keeps its own history. It is
+separate from the analysis port above: the top-level `Makefile` neither builds nor tests it.
+
+- Base: v1.2.4 (1692308).
+- Added here, offered upstream:
+  - the command-block partial-write fix (hostlink_ext);
+  - the CESSB speech-splatter fix: two clip passes kept under the ALC ceiling, with the host harness
+    `tests/tx_chain_harness.c`.
+- Bench-tested on an X6200: flashed with OpenX6X00's `x6x00-base-flash`; IMD, splatter and CESSB-level
+  results are in issue #1 and PR #3.
+
+Build (arm-none-eabi-gcc, CMake):
+
+```sh
+cd firmware/x6200_bb_fw && cmake --preset Release && cmake --build build/Release
+make -C tests run          # host tests
+make -C tests run-tx       # TX-chain splatter harness (numpy)
+```
+
+To package the `.bin` as an `.xgf`, use `tools/make_xgf.py` from branch `ai/x6200-gh1-tx` with Xiegu's
+public key from a file. This repo does not supply the key.
+
+To take a new upstream release: `git subtree pull --prefix=firmware/x6200_bb_fw https://github.com/gdyuldin/x6200_bb_fw.git main`.
+
 ## License and provenance
 
 The portable core originates from X6100-Baseband commit

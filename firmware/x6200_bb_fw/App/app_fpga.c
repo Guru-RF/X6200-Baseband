@@ -1,0 +1,53 @@
+#include "app_fpga.h"
+
+#include <stdbool.h>
+
+#include "app_scheduler.h"
+#include "bsp_log.h"
+#include "drv_fpga.h"
+
+#define LOG_TAG "app.fpga"
+
+static bool s_status_task_added;
+
+/*
+ * Arm a 0x02 read-status periodically. The driver sends it on the next PE10
+ * tick and keeps the answer in RAM without logging.
+ */
+static void fpga_status_task(void) {
+    Drv_Fpga_RequestStatus();
+}
+
+int App_Fpga_Init(const DrvFpgaCalib *calib) {
+    DrvFpgaCalib new_calib = *calib;
+    /* A better FPGA calibration to max bit per volt */
+    new_calib.tx_cic_gain = 8;
+    new_calib.dac_gain    = 0;
+    int rc = Drv_Fpga_Init(&new_calib);
+
+    if (rc != 0) {
+        LOG_WARN("fpga init failed (%d), continuing", rc);
+    }
+    /* The boot may call this again to recover from a missing clock; the status
+     * task must only be registered once. */
+    if (!s_status_task_added) {
+        if (App_Scheduler_Add(fpga_status_task, 100u) != 0) {
+            LOG_WARN("fpga status task not scheduled");
+        } else {
+            s_status_task_added = true;
+        }
+    }
+    return rc;
+}
+
+void App_Fpga_SetRxFrequency(uint32_t freq_hz) {
+    Drv_Fpga_SetRxFrequency(freq_hz);
+}
+
+void App_Fpga_SetTxFrequency(uint32_t freq_hz) {
+    Drv_Fpga_SetTxFrequency(freq_hz);
+}
+
+void App_Fpga_SetSampleRate(uint8_t fftdec) {
+    Drv_Fpga_SetSampleRate(fftdec);
+}
