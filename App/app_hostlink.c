@@ -55,6 +55,12 @@
 
 #define HOSTLINK_LOW_BYTE_MASK 0x000000FFu
 
+/* No hostlink frame for this long while TX is keyed (or a PTT request is
+ * pending) forces RX and latches PTT until all sources are released. The
+ * value is preliminary, tune on hardware. */
+#define HOSTLINK_FRAME_TIMEOUT_MS 3000u
+#define HOSTLINK_TIMEOUT_CHECK_MS 100u
+
 /* Command-block words are seeded to 0xFF, so an all-ones word means the host
  * never wrote it. */
 #define HOSTLINK_CMD_WORD_UNSET 0xFFFFFFFFu
@@ -157,6 +163,7 @@ static uint32_t          s_cmd_shadow[HOSTLINK_CMD_WORDS] BSP_RAM_D1_BSS;
 static volatile bool     s_cmd_dirty;
 static volatile uint16_t s_pending_host_cmd;
 static volatile bool     s_host_cmd_pending;
+static volatile uint32_t s_last_frame_ms;
 static bool              s_cal_host;
 static bool              s_swr_scan_host;
 
@@ -197,6 +204,7 @@ static size_t hostlink_read_zero_region(uint16_t reg, uint16_t start,
 static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
     size_t ext;
 
+    s_last_frame_ms = Bsp_Time_GetMs();
     App_Power_NotifyHostFrame();
 
     ext = App_HostLinkExt_Read(reg, dst, cap);
@@ -253,6 +261,7 @@ static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
 }
 
 static void hostlink_write(uint16_t reg, const uint8_t *data, size_t len) {
+    s_last_frame_ms = Bsp_Time_GetMs();
     App_Power_NotifyHostFrame();
 
     if (App_HostLinkExt_Write(reg, data, len)) {
@@ -807,6 +816,26 @@ static void hostlink_task(void) {
     }
 }
 
+static void hostlink_timeout_task(void) {
+    AppPttStatus st;
+    uint32_t     now;
+
+    App_Ptt_GetStatus(&st);
+    if (st.blocked) {
+        return;
+    }
+    if (App_Radio_GetRadioMode() != APP_RADIO_MODE_TX &&
+        App_Ptt_GetSource() == APP_PTT_SOURCE_NONE) {
+        return;
+    }
+    now = Bsp_Time_GetMs();
+    if ((int32_t)(now - s_last_frame_ms) < (int32_t)HOSTLINK_FRAME_TIMEOUT_MS) {
+        return;
+    }
+    LOG_WARN("hostlink timeout, forcing rx");
+    App_Ptt_ForceRx();
+}
+
 /* --- init --------------------------------------------------------------- */
 
 int App_HostLink_Init(void) {
@@ -817,10 +846,18 @@ int App_HostLink_Init(void) {
     s_cmd_dirty        = false;
     s_pending_host_cmd = 0u;
     s_host_cmd_pending = false;
+    s_last_frame_ms    = Bsp_Time_GetMs();
 
     if (Bsp_I2cSlave_Init(hostlink_write, hostlink_read) != 0) {
         LOG_ERROR("i2c slave init failed");
         return -1;
     }
-    return App_Scheduler_AddEvent(hostlink_task, APP_SCHED_EV_HOSTLINK);
+    if (App_Scheduler_AddEvent(hostlink_task, APP_SCHED_EV_HOSTLINK) != 0) {
+        return -1;
+    }
+    if (App_Scheduler_Add(hostlink_timeout_task, HOSTLINK_TIMEOUT_CHECK_MS) != 0) {
+        LOG_ERROR("hostlink timeout task add failed");
+        return -1;
+    }
+    return 0;
 }
