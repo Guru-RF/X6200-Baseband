@@ -54,7 +54,7 @@ static void tandem_enter(void) {
     s_active = true;
     s_tx_on  = false;
     App_Radio_SetCalCarrierDb(APP_CAL_TANDEM_DB_MIN);
-    App_Alc_SetBypass(true);
+    App_Alc_SetBypass(true, APP_PTT_SOURCE_TANDEM_CAL);
     tandem_report();
 }
 
@@ -62,7 +62,7 @@ static void tandem_exit(void) {
     s_active = false;
     s_tx_on  = false;
     App_Ptt_SetTandemCal(false);
-    App_Alc_SetBypass(false);
+    App_Alc_SetBypass(false, APP_PTT_SOURCE_NONE);
 }
 
 static void tandem_on_key(char c) {

@@ -116,7 +116,8 @@ void App_RadioState_SetCwQskTimeAndRatio(uint32_t qsk_ms,
 
 /*
  * att/pre are per-VFO and pushed for the active VFO only; rfg and txpwr are
- * global. txpwr is the TX power setpoint in watts (0 = 0 W).
+ * global. txpwr is the TX power setpoint in watts, clamped to
+ * BOARD_TX_MIN_POWER_W..BOARD_TX_MAX_POWER_W.
  */
 void    App_RadioState_SetAtt(AppRadioVfo vfo, bool on);
 void    App_RadioState_SetPre(AppRadioVfo vfo, bool on);

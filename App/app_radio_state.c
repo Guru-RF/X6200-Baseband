@@ -838,8 +838,8 @@ void App_RadioState_SetTxPwr(float txpwr_w) {
         LOG_ERROR("set txpwr outside staged edit");
         return;
     }
-    if (txpwr_w < 0.0f) {
-        txpwr_w = 0.0f;
+    if (!(txpwr_w >= BOARD_TX_MIN_POWER_W)) {
+        txpwr_w = BOARD_TX_MIN_POWER_W;
     } else if (txpwr_w > BOARD_TX_MAX_POWER_W) {
         txpwr_w = BOARD_TX_MAX_POWER_W;
     }

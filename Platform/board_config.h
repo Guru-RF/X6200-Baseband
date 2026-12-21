@@ -31,6 +31,7 @@
  * boundary. The per-band level table — calibrated so full-scale drive reaches
  * BOARD_TX_MAX_POWER_W at the minimum supply voltage — lives in App/app_alc.c.
  */
+#define BOARD_TX_MIN_POWER_W         0.1f
 #define BOARD_TX_MAX_POWER_W         8.0f
 /* Common smoothing for the TX input RMS and the measured average power. */
 #define BOARD_TX_AVG_TAU_S           0.05f

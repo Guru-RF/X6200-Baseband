@@ -427,7 +427,7 @@ static void cmd_rxfilter(uint32_t value) {
 }
 
 static void cmd_rfg_txpwr(uint32_t value) {
-    /* Low byte is rfg; high byte is txpwr in 0.1 W units (0 = 0 W). */
+    /* Low byte is rfg; high byte is txpwr in 0.1 W units. */
     float txpwr_w = (float)((value >> 8) & HOSTLINK_LOW_BYTE_MASK) * 0.1f;
 
     App_RadioState_SetRfg((uint8_t)(value & HOSTLINK_LOW_BYTE_MASK));

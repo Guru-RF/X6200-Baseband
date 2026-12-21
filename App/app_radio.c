@@ -1044,6 +1044,7 @@ static void tx_guard_tick(void *ctx) {
 void App_Radio_SetTxSource(AppPttSource source) {
     s_tx_source         = source;
     s_tx_signal_inhibit = (source == APP_PTT_SOURCE_CALIB);
+    App_Alc_NotifyTxSource(source);
 }
 
 void App_Radio_EmergencyTxOff(void) {

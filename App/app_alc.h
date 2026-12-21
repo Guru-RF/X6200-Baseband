@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "app_ptt.h"
+
 /*
  * TX automatic level control. App_Alc_ProcessTxBlock() applies the final float
  * scale in place before the Q1.31 conversion and the FPGA staging ring; the FPGA
@@ -23,12 +25,12 @@
  * the SWR clamp and the external ALC backoff.
  *
  * The learned transfer, g_cal, g_level, the input power average and the
- * protection clamps are kept across key-down and a temporary 0 W setpoint, so a
- * CW/FM transmission starts at the configured level instead of open-loop.
- * g_level keeps releasing while silent or at a 0 W setpoint; it resets on Init,
- * a band change, tune entry/exit and bypass exit. The K window integrates only
- * blocks whose measured forward power clears the detector floor, each weighted
- * by its confidence, and is reset on a band change and on tune entry/exit.
+ * protection clamps are kept across key-down, so a CW/FM transmission starts at
+ * the configured level instead of open-loop. g_level keeps releasing while
+ * silent; it resets on Init, a band change, tune entry/exit and bypass exit.
+ * The K window integrates only blocks whose measured forward power clears the
+ * detector floor, each weighted by its confidence, and is reset on a band change
+ * and on tune entry/exit.
  */
 
 /* Number of per-band TX calibration slots. */
@@ -101,7 +103,7 @@ typedef struct {
 } AppAlcSnapshot;
 
 void    App_Alc_Init(void);
-/* txpwr_w is the TX power setpoint in watts; 0 means 0 W. */
+/* txpwr_w is clamped to BOARD_TX_MIN_POWER_W..BOARD_TX_MAX_POWER_W. */
 void    App_Alc_SetPowerLimit(float txpwr_w);
 /* Runs in the ADC DMA ISR with the latest peak, PEP and reflected power, plus
  * the smoothed external ALC line code (a power-backoff command, only
@@ -132,14 +134,17 @@ void    App_Alc_SetSwrScanActive(bool active);
 void    App_Alc_ResetSwrClamp(void);
 
 /*
- * Measurement bypass. While active the published IQ reaches the FPGA unscaled
- * and the ALC state (K, g_cal, g_level, g_fast, the protection clamps) is left
- * untouched. Used by the two-tone saturation calibration, which needs a known
- * open-loop amplitude: the commanded IQ amplitude is then exactly the peak fed
- * to the FPGA. On release the limiters are reset to unity so a stale attenuation
- * from a previous transmission does not carry over.
+ * Measurement bypass for the TX source named in the request. While that source
+ * is active the published IQ reaches the FPGA unscaled and the ALC state (K,
+ * g_cal, g_level, g_fast, the protection clamps) is left untouched; for any
+ * other source the request is ignored and ALC runs normally. On effective
+ * release the limiters are reset to unity so a stale attenuation from a previous
+ * transmission does not carry over.
  */
-void    App_Alc_SetBypass(bool on);
+void    App_Alc_SetBypass(bool on, AppPttSource source);
+/* Report the active TX source so the bypass applies only to its requested
+ * source. Safe from ISR context. */
+void    App_Alc_NotifyTxSource(AppPttSource source);
 /* Report the TX-branch frequency: on a band change the per-band level offset and
  * the cached transfer for that band are selected. A probe that spans the change
  * is closed under the band it measured before the switch. */
