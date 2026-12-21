@@ -33,5 +33,6 @@
 int  Drv_PaBias_Init(uint8_t hw_rev, uint16_t bias_drive, uint16_t bias_final);
 int  Drv_PaBias_SetBias(uint16_t bias_drive, uint16_t bias_final);
 int  Drv_PaBias_SetOff(bool drive_off, bool final_off);
+void Drv_PaBias_GetOff(bool *drive_off, bool *final_off);
 int  Drv_PaBias_SetOffset(int16_t drive_offset, int16_t final_offset);
 bool Drv_PaBias_IsEnabled(void);

@@ -104,6 +104,12 @@ int App_Nvram_Init(void) {
 
     rc = Drv_Nvram_CalibRead(&s_calib);
     if (rc == 0) {
+        if (s_calib.bias_drive == 0xFFFFu) {
+            s_calib.bias_drive = 0u;
+        }
+        if (s_calib.bias_final == 0xFFFFu) {
+            s_calib.bias_final = 0u;
+        }
         LOG_INFO("calib ok");
     } else if (rc == DRV_NVRAM_ERR_MARKER) {
         /* No valid per-unit calibration and no defaults available, so the

@@ -98,11 +98,15 @@ bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
 
     if (reg >= HOSTLINK_EXT_CMD_ADDR &&
         reg < HOSTLINK_EXT_CMD_ADDR + HOSTLINK_EXT_CMD_BYTES) {
-        uint8_t *cmd = (uint8_t *)s_cmd_words_rx;
-        for (size_t i = 0; i < len; ++i) {
-            cmd[(size_t)(reg - HOSTLINK_EXT_CMD_ADDR + i) %
-                HOSTLINK_EXT_CMD_BYTES] = data[i];
+        size_t rel = (size_t)(reg - HOSTLINK_EXT_CMD_ADDR);
+
+        if ((reg & 3u) != 0u || (len & 3u) != 0u ||
+            rel + len > HOSTLINK_EXT_CMD_BYTES) {
+            LOG_DEBUG("ext cmd write rejected reg %u len %u",
+                      (unsigned)reg, (unsigned)len);
+            return true;
         }
+        memcpy((uint8_t *)s_cmd_words_rx + rel, data, len);
         s_cmd_words_dirty = true;
         App_Scheduler_Notify(APP_SCHED_EV_HOSTLINK_EXT);
         return true;

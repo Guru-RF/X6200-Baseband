@@ -147,8 +147,8 @@ void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c) {
         return;
     }
     if (s_rx_active &&
-        (hi2c->ErrorCode & (HAL_I2C_ERROR_AF | HAL_I2C_ERROR_BERR |
-                            HAL_I2C_ERROR_ARLO | HAL_I2C_ERROR_OVR)) != 0u) {
+        (hi2c->ErrorCode & HAL_I2C_ERROR_AF) != 0u &&
+        (hi2c->ErrorCode & ~(uint32_t)HAL_I2C_ERROR_AF) == 0u) {
         slave_dispatch_write();
     } else {
         s_rx_active = false;
