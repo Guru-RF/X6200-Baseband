@@ -54,6 +54,10 @@ uint32_t App_Radio_TxSettleRemainingFrames(void);
  * relay settle. Safe from any context. */
 void App_Radio_TxMuteMs(uint32_t ms);
 
+/* Hold the TX output at zero until explicitly released (idempotent). Used by
+ * the ATU relay sequence; does not block TX exit or emergency RF kill. */
+void App_Radio_TxMuteHold(bool hold);
+
 /* Apply the speaker enable policy: headphones disconnected -> speaker on,
  * headphones connected -> speaker follows the host spmode setting. Debounces
  * HEADPHONE DETECT and only writes SPEAKER ENABLE when the result changes. */

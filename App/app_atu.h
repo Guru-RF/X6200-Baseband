@@ -10,7 +10,11 @@
  * descent, then publishes the result to the host. Relays are driven by
  * Devices/drv_atu_relay through the pca9535 masked sequences; the tune carrier
  * is blanked before every relay move and switched back on only after the relay
- * sequence latches, so the network never switches under RF. A tune starts only
+ * sequence latches, so the network never switches under RF. Host network and
+ * ATU on/off changes outside a tune are applied in place under a TX mute hold
+ * for the whole relay sequence and settle; during a graceful TX exit they wait
+ * for the RX commit instead of holding TX. Emergency RF kill always wins. A
+ * tune starts only
  * from RX with no PTT source active, aborts on source change, TX inhibit, TX
  * loss, relay fault, timeout or host abort, and bounds the whole search with
  * APP_ATU_TUNE_TIMEOUT_MS. The reflection coefficient gamma is measured by the fast window in
@@ -38,9 +42,10 @@
 
 /* Tunables; all times and thresholds are provisional and tuned on hardware. */
 #define APP_ATU_TICK_MS          1u
-/* Silence before a relay pulse: covers the carrier envelope ramp and the
- * worst-case audio block the ISR may still be finishing. */
-#define APP_ATU_BLANK_MS         3u
+/* Silence before the first relay pulse and after the last one: covers the
+ * carrier envelope ramp, the worst-case audio block still in flight, the FPGA
+ * staging queue and the measured transport delay to RF. Tune on hardware. */
+#define APP_ATU_BLANK_MS         12u
 /* Settle from the carrier switching on, not from the relay move: it includes
  * the envelope ramp and the delay until the ADC measurement is valid. */
 #define APP_ATU_SETTLE_MS        8u
@@ -95,15 +100,16 @@ int  App_Atu_Init(void);
 void App_Atu_RequestTune(void);
 
 /* Host slot 17: set an explicit network (C, L codes 0..63, sw 0/1). Applied
- * directly when the ATU is on; while it is off the network is only stored and
- * applied on the next switch-on. Ignored while a tune is running. */
+ * directly when the ATU is on, under a TX mute hold when keyed (not deferred
+ * to RX); while it is off the network is only stored and applied on the next
+ * switch-on. Ignored while a tune is running. */
 void App_Atu_ApplyNetwork(uint8_t c, uint8_t l, uint8_t sw);
 
-/* Host cmd12 `atue`: switch the ATU in/out of the TX path. Switching on applies
- * the stored network; switching off leaves the L/C/SW relays as they are but
- * aborts a running tune. The boot state is unknown until the first call, which
- * always emits the bypass pulse for off. Used as the restore target after a
- * tune. */
+/* Host cmd12 `atue`: switch the ATU in/out of the TX path under the same mute
+ * hold and lead/settle window for the ON relay. Switching on applies the stored
+ * network; switching off leaves the L/C/SW relays as they are but aborts a
+ * running tune. The boot state is unknown until the first call, which always
+ * emits the bypass pulse for off. Used as the restore target after a tune. */
 void App_Atu_SetOn(bool on);
 
 /* Abort a running tune (host abort); no-op when idle. The host can also abort

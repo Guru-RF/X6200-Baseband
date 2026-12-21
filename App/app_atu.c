@@ -57,6 +57,18 @@ typedef enum {
     MPHASE_DONE
 } MPhase;
 
+typedef enum {
+    ATU_APPLY_PHASE_LEAD = 0,
+    ATU_APPLY_PHASE_RELAYS,
+    ATU_APPLY_PHASE_SETTLE
+} AtuApplyPhase;
+
+typedef enum {
+    ATU_APPLY_MUTE_NONE = 0,
+    ATU_APPLY_MUTE_CARRIER,
+    ATU_APPLY_MUTE_TX
+} AtuApplyMute;
+
 /* Fine (coordinate descent) phases. */
 typedef enum {
     F_ORDER = 0, /* pick the axis order once, by one improving probe per axis */
@@ -83,14 +95,19 @@ static struct {
     bool          pending_apply;
 } s_top;
 
-/* Apply-only sub-machine (ZERO_NET/FINALIZE/host direct). */
+/* Apply-only sub-machine (ZERO_NET/FINALIZE/host direct/SetOn). */
 static struct {
-    uint8_t  group[3];
-    uint8_t  sel[3];
-    uint8_t  idx;
-    bool     req;
-    bool     active;
-    uint32_t deadline;
+    uint8_t       group[4];
+    uint8_t       sel[4];
+    uint8_t       count;
+    uint8_t       idx;
+    bool          req;
+    bool          active;
+    bool          tx_muted;
+    bool          carrier_muted;
+    bool          tx_seen;
+    AtuApplyPhase phase;
+    uint32_t      deadline;
 } s_apply;
 
 /* Measure sub-machine. */
@@ -198,7 +215,20 @@ static void atu_publish(uint8_t sw, uint8_t l, uint8_t c) {
                           (sw ? APP_ATU_PARAMS_SW_MASK : 0u);
 }
 
+static void apply_abort(void) {
+    if (s_apply.tx_muted) {
+        App_Radio_TxMuteHold(false);
+    }
+    s_apply.active        = false;
+    s_apply.tx_muted      = false;
+    s_apply.carrier_muted = false;
+    s_apply.req           = false;
+    s_apply.idx           = 0u;
+    s_apply.count         = 0u;
+}
+
 static void atu_recover(void) {
+    apply_abort();
     App_Radio_SetTuneCarrier(APP_RADIO_TUNE_CARRIER_OFF);
     App_Ptt_SetAtuTune(false);
     App_Alc_SetAtuActive(false);
@@ -210,43 +240,96 @@ static void atu_recover(void) {
 
 /* --- apply-only sub-machine --------------------------------------------- */
 
-static void apply_begin(uint8_t sw, uint8_t l, uint8_t c, bool mute) {
-    s_apply.group[0] = (uint8_t)DRV_ATU_GROUP_C;
-    s_apply.sel[0]   = c;
-    s_apply.group[1] = (uint8_t)DRV_ATU_GROUP_L;
-    s_apply.sel[1]   = l;
-    s_apply.group[2] = (uint8_t)DRV_ATU_GROUP_SWITCH;
-    s_apply.sel[2]   = sw;
-    s_apply.idx      = 0u;
-    s_apply.req      = false;
-    s_apply.deadline = Bsp_Time_GetMs() + (mute ? APP_ATU_BLANK_MS : 0u);
-    s_apply.active   = true;
-    if (mute) {
+static void apply_begin_groups(const uint8_t *group, const uint8_t *sel,
+                               uint8_t count, AtuApplyMute mute) {
+    bool had_tx_mute      = s_apply.active && s_apply.tx_muted;
+    bool had_carrier_mute = s_apply.active && s_apply.carrier_muted;
+
+    for (uint8_t i = 0u; i < count; ++i) {
+        s_apply.group[i] = group[i];
+        s_apply.sel[i]   = sel[i];
+    }
+    s_apply.count         = count;
+    s_apply.idx           = 0u;
+    s_apply.req           = false;
+    s_apply.active        = true;
+    s_apply.phase         = ATU_APPLY_PHASE_LEAD;
+    s_apply.tx_muted      = had_tx_mute || (mute == ATU_APPLY_MUTE_TX);
+    s_apply.carrier_muted = had_carrier_mute || (mute == ATU_APPLY_MUTE_CARRIER);
+    s_apply.tx_seen       = (App_Radio_GetRadioMode() == APP_RADIO_MODE_TX);
+    s_apply.deadline      = Bsp_Time_GetMs() + APP_ATU_BLANK_MS;
+    if (s_apply.tx_muted && !had_tx_mute) {
+        App_Radio_TxMuteHold(true);
+    }
+    if (s_apply.carrier_muted) {
         App_Radio_SetTuneCarrier(APP_RADIO_TUNE_CARRIER_OFF);
     }
 }
 
+static void apply_begin(uint8_t sw, uint8_t l, uint8_t c, AtuApplyMute mute) {
+    const uint8_t group[3] = {
+        (uint8_t)DRV_ATU_GROUP_C,
+        (uint8_t)DRV_ATU_GROUP_L,
+        (uint8_t)DRV_ATU_GROUP_SWITCH,
+    };
+    const uint8_t sel[3] = { c, l, sw };
+
+    apply_begin_groups(group, sel, 3u, mute);
+}
+
 static bool apply_step(void) {
+    uint32_t now;
+
     if (!s_apply.active) {
         return true;
     }
+    now = Bsp_Time_GetMs();
+    if (s_apply.phase == ATU_APPLY_PHASE_LEAD) {
+        if (s_apply.tx_muted) {
+            if (App_Radio_GetRadioMode() == APP_RADIO_MODE_TX &&
+                !s_apply.tx_seen) {
+                s_apply.tx_seen  = true;
+                s_apply.deadline = now + APP_ATU_BLANK_MS;
+            }
+            if (App_Radio_TxExitPending()) {
+                s_apply.tx_seen = false;
+                return false;
+            }
+        }
+        if (!atu_elapsed(s_apply.deadline)) {
+            return false;
+        }
+        s_apply.phase = ATU_APPLY_PHASE_RELAYS;
+        return false;
+    }
+    if (s_apply.phase == ATU_APPLY_PHASE_RELAYS) {
+        if (s_apply.idx >= s_apply.count) {
+            s_apply.phase    = ATU_APPLY_PHASE_SETTLE;
+            s_apply.deadline = now + APP_ATU_BLANK_MS;
+            return false;
+        }
+        if (!s_apply.req) {
+            Drv_AtuRelay_Request((DrvAtuGroup)s_apply.group[s_apply.idx],
+                                 s_apply.sel[s_apply.idx]);
+            s_apply.req = true;
+        }
+        if (!Drv_AtuRelay_Busy()) {
+            s_apply.idx++;
+            s_apply.req = false;
+        }
+        return false;
+    }
     if (!atu_elapsed(s_apply.deadline)) {
-        return false; /* carrier blank still running */
+        return false;
     }
-    if (s_apply.idx >= 3u) {
-        s_apply.active = false;
-        return true;
+    if (s_apply.tx_muted) {
+        App_Radio_TxMuteHold(false);
     }
-    if (!s_apply.req) {
-        Drv_AtuRelay_Request((DrvAtuGroup)s_apply.group[s_apply.idx],
-                             s_apply.sel[s_apply.idx]);
-        s_apply.req = true;
-    }
-    if (!Drv_AtuRelay_Busy()) {
-        s_apply.idx++;
-        s_apply.req = false;
-    }
-    return false;
+    s_apply.active        = false;
+    s_apply.tx_muted      = false;
+    s_apply.carrier_muted = false;
+    s_apply.req           = false;
+    return true;
 }
 
 /* --- measure sub-machine ------------------------------------------------ */
@@ -720,6 +803,7 @@ static void Atu_Tick(void) {
     if (s_top.pending_apply && !s_top.tuning) {
         if (Drv_AtuRelay_IsFault()) {
             LOG_ERROR("atu apply aborted: relay fault");
+            apply_abort();
             s_top.pending_apply = false;
         } else if (apply_step()) {
             s_top.pending_apply = false;
@@ -819,7 +903,7 @@ static void Atu_Tick(void) {
 
     case ATU_STATE_ZERO_NET:
         if (!s_top.started) {
-            apply_begin(0u, 0u, 0u, true);
+            apply_begin(0u, 0u, 0u, ATU_APPLY_MUTE_CARRIER);
             s_top.deadline = Bsp_Time_GetMs() + 500u;
             s_top.started  = true;
             return;
@@ -874,7 +958,7 @@ static void Atu_Tick(void) {
         if (!s_top.started) {
             LOG_INFO("atu final gamma %f swr %f", s_fin.gamma,
                      atu_swr_from_gamma(s_fin.gamma));
-            apply_begin(s_fin.sw, s_fin.l, s_fin.c, true);
+            apply_begin(s_fin.sw, s_fin.l, s_fin.c, ATU_APPLY_MUTE_CARRIER);
             atu_publish(s_fin.sw, s_fin.l, s_fin.c);
             s_top.deadline = Bsp_Time_GetMs() + 100u;
             s_top.started  = true;
@@ -930,6 +1014,12 @@ int App_Atu_Init(void) {
     s_top.tuner_on_known = false;
     s_top.tune_deadline = 0u;
     s_top.result_params = 0u;
+    s_apply.active        = false;
+    s_apply.tx_muted      = false;
+    s_apply.carrier_muted = false;
+    s_apply.count         = 0u;
+    s_apply.idx           = 0u;
+    s_apply.req           = false;
 
     rc = Drv_AtuRelay_Init();
     if (rc != 0) {
@@ -963,6 +1053,7 @@ void App_Atu_RequestTune(void) {
         return;
     }
     Drv_AtuRelay_ClearFault();
+    apply_abort();
     s_top.pending_apply    = false;
     s_coarse.best_gamma    = APP_TX_MON_ATU_GAMMA_INVALID;
     s_coarse.best_sw       = 0u;
@@ -1001,7 +1092,7 @@ void App_Atu_ApplyNetwork(uint8_t c, uint8_t l, uint8_t sw) {
     if (!s_top.tuner_on) {
         return; /* off: remember only, applied when switched on */
     }
-    apply_begin(sw, l, c, false);
+    apply_begin(sw, l, c, ATU_APPLY_MUTE_TX);
     s_top.pending_apply = true;
 }
 
@@ -1029,16 +1120,32 @@ void App_Atu_SetOn(bool on) {
         return; /* TXPATH is forced on while tuning, restored on recover */
     }
     Drv_AtuRelay_ClearFault();
-    Drv_AtuRelay_Request(DRV_ATU_GROUP_ON, on ? 1u : 0u);
     if (!on) {
-        s_top.pending_apply = false; /* keep the current L/C/SW values */
+        const uint8_t group[1] = { (uint8_t)DRV_ATU_GROUP_ON };
+        const uint8_t sel[1]   = { 0u };
+
+        apply_begin_groups(group, sel, 1u, ATU_APPLY_MUTE_TX);
+        s_top.pending_apply = true; /* keep the current L/C/SW values */
         return;
     }
-    apply_begin((uint8_t)((s_top.result_params & APP_ATU_PARAMS_SW_MASK) != 0u),
-                (uint8_t)((s_top.result_params & APP_ATU_PARAMS_L_MASK) >>
-                          APP_ATU_PARAMS_L_SHIFT),
-                (uint8_t)(s_top.result_params & APP_ATU_PARAMS_C_MASK), false);
-    s_top.pending_apply = true;
+    {
+        const uint8_t group[4] = {
+            (uint8_t)DRV_ATU_GROUP_ON,
+            (uint8_t)DRV_ATU_GROUP_C,
+            (uint8_t)DRV_ATU_GROUP_L,
+            (uint8_t)DRV_ATU_GROUP_SWITCH,
+        };
+        const uint8_t sel[4] = {
+            1u,
+            (uint8_t)(s_top.result_params & APP_ATU_PARAMS_C_MASK),
+            (uint8_t)((s_top.result_params & APP_ATU_PARAMS_L_MASK) >>
+                      APP_ATU_PARAMS_L_SHIFT),
+            (uint8_t)((s_top.result_params & APP_ATU_PARAMS_SW_MASK) != 0u),
+        };
+
+        apply_begin_groups(group, sel, 4u, ATU_APPLY_MUTE_TX);
+        s_top.pending_apply = true;
+    }
 }
 
 bool App_Atu_IsTuning(void) {

@@ -78,6 +78,7 @@ static uint32_t s_tx_settle_until_ms;
  * the FPGA all see silence during the switch/relay settle. Kept separate from
  * s_tx_settle_until_ms, which drives the CW keyer guard. */
 static volatile uint32_t s_tx_mute_until_ms;
+static volatile bool     s_tx_mute_hold;
 
 /* TX stall guard: TIM7 watches main-loop and audio-block heartbeats and drops
  * the PA if either stops in TX. Emergency RX is then completed in main loop. */
@@ -490,7 +491,7 @@ void App_Radio_TxPublish(float *i, float *q, uint32_t count) {
     }
 
     if (s_radio_mode == APP_RADIO_MODE_TX &&
-        (tx_deadline_active(s_tx_mute_until_ms) ||
+        (s_tx_mute_hold || tx_deadline_active(s_tx_mute_until_ms) ||
          App_RadioRfPath_TxBlankRemainingMs() > 0u)) {
         src_i = s_tx_mute_i;
         src_q = s_tx_mute_q;
@@ -610,7 +611,7 @@ static void radio_tune_carrier_block(uint32_t n, float *i, float *q) {
                                           ? 1.0f
                                           : 0.0f;
 
-    if (state == APP_RADIO_TUNE_CARRIER_BLANK) {
+    if (s_tx_mute_hold || state == APP_RADIO_TUNE_CARRIER_BLANK) {
         s_carrier.env = 0.0f;
         for (uint32_t k = 0u; k < n; ++k) {
             i[k] = 0.0f;
@@ -1181,6 +1182,7 @@ void App_Radio_EmergencyTxOff(void) {
     s_tx_exit.phase     = APP_RADIO_TX_EXIT_NONE;
     s_tx_exit.ramp_done = false;
     s_tx_exit.ramp_pos  = 0u;
+    s_tx_mute_hold      = false;
     s_tx_emergency      = true;
     Bsp_Irq_Restore(key);
 
@@ -1384,8 +1386,9 @@ int App_Radio_Init(void) {
         ((uint64_t)Bsp_Time_GetCpuHz() * APP_RADIO_TX_GUARD_TIMEOUT_MS) /
         1000u);
 
-    s_tx_emergency = false;
-    s_tx_source_last = APP_PTT_SOURCE_NONE;
+    s_tx_emergency    = false;
+    s_tx_mute_hold    = false;
+    s_tx_source_last  = APP_PTT_SOURCE_NONE;
     s_tx_exit.phase           = APP_RADIO_TX_EXIT_NONE;
     s_tx_exit.ramp_done       = false;
     s_tx_exit.ramp_pos        = 0u;
@@ -1613,6 +1616,7 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
         s_tx_exit.ramp_done = false;
         s_tx_exit.ramp_pos  = 0u;
         s_tx_emergency      = false;
+        s_tx_mute_hold      = false;
         Bsp_Irq_Restore(key);
         Drv_Fpga_SetTxActive(0);
         Drv_Fpga_TxReset();
@@ -1637,6 +1641,13 @@ void App_Radio_TxMuteMs(uint32_t ms) {
     if ((int32_t)(until - s_tx_mute_until_ms) > 0) {
         s_tx_mute_until_ms = until;
     }
+    Bsp_Irq_RestoreLow(key);
+}
+
+void App_Radio_TxMuteHold(bool hold) {
+    uint32_t key = Bsp_Irq_SaveLow();
+
+    s_tx_mute_hold = hold;
     Bsp_Irq_RestoreLow(key);
 }
 
