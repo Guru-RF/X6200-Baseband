@@ -57,6 +57,12 @@ against an external ammeter, keying the PA with `t` (the transmitter is driven
 without a signal). The values are volatile until saved with `s`; saving writes
 them to NVRAM.
 
+The calibration copy loaded from NVRAM and all host/calibration updates map the
+unset marker `0xFFFF` in a bias field to zero. Bias fields in the host
+calibration area are accepted only as complete 16-bit fields. While a driven TX
+is active, bias value and off-bit updates are refused; they remain allowed in RX
+and in signal-inhibited calibration TX.
+
 ## ALC (transmit level) mode (`a`)
 
 | Key | Action |
@@ -118,4 +124,6 @@ second. `p` prints the current window, `r` resets it and `q` leaves the mode.
 - Bias and level changes are held in RAM until saved. Only the bias mode has its
   own save key (`s`); the ALC level and meter correction stay in RAM and are
   persisted through the host's calibration save path.
+- Host-provided ATU network changes and ATU on/off switches are performed under
+  a TX mute hold when keyed; emergency RF kill always bypasses that hold.
 - Saving writes to the board EEPROM. Do not power off in the middle of a save.

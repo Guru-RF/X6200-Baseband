@@ -35,8 +35,16 @@ FPGA drive and force the PA supply, bias enable, T/R relays and ACC TRX to the
 safe receive state directly, and the main loop completes the RF-path switch.
 Fault handlers and the HAL error handler force the same safe lines and reset
 the controller. A high-priority guard tick drops the PA if the main loop or
-audio stream stalls while transmitting, and leaving TX, entering the bootloader
-or powering off all use the same safe-line path.
+audio stream stalls while transmitting, and entering the bootloader or powering
+off all use the same safe-line path.
+
+Normal PTT release uses the graceful TX exit; protection trips, force RX,
+power-off, IAP and fault guards keep the immediate safe-line kill and never wait
+for the exit ramp. The codec stream is guarded too: an I2S DMA error or a
+missing codec block while running kills RF and resets the controller instead of
+restarting the stream. If hostlink frames stop while TX is keyed or a PTT
+request is active, the firmware forces RX and latches PTT until the sources are
+released.
 
 ## Battery temperature
 
@@ -77,7 +85,8 @@ the standing-wave ratio from the PA detectors:
 
 While the automatic tuner is tuning or the host is scanning SWR, the VSWR trip
 and the SWR clamp are disabled so they do not interfere with the measurement;
-the temperature and PA protections stay active.
+the temperature and PA protections stay active. Outside the permitted TX
+ranges the SWR scan emits no carrier while remaining keyed.
 
 ## External DC input
 
@@ -117,8 +126,11 @@ main loop, so it stays reachable even if the main loop is busy.
 | Low state of charge | Warn, arm auto-off | SOC recovers |
 | PA over-temperature | Inhibit TX (latched) | Valid reading at/below release |
 | Invalid PA thermistor | Inhibit TX (latched) | Valid reading returns |
-| High VSWR during TX | Force RX (one-shot) | Source released; ALC clamp recovers |
+| High VSWR during TX | Force RX + PTT latch | All sources released; ALC clamp recovers |
 | ADC monitor DMA error or scan stall | Inhibit TX (latched) | Healthy scans resume |
+| Hostlink silent while TX / PTT active | Force RX + PTT latch | All sources released |
+| Codec I2S error or block stall | Kill RF and reset | Reset |
+| Bias update during driven TX | Refused, no calibration or DAC change | RX or calibration TX |
 | External DC too low | Inhibit charging | Input voltage recovers |
 | Sensor data unknown | Inhibit charging | Valid reading returns |
 | Power button long press | Power-off | — |

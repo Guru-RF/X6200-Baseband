@@ -345,11 +345,36 @@ switches relays while tuning.
 Decision: both modes use the same forced low-power tune state — the setpoint is
 forced, the user value saved and restored, the reflected-power clamp skipped and
 the learned transfer frozen; the ATU additionally blanks the carrier while relays
-move (`App/app_alc.h`, `App/app_ptt.h`).
+move (`App/app_alc.h`, `App/app_ptt.h`). The SWR scan carrier is gated by the
+calibration transmit ranges without leaving TX.
 Why: relay gaps and a swept VFO would corrupt the transfer estimate, and the
-carrier must not exist while contacts are switching.
+carrier must not exist while contacts are switching or outside permitted TX
+ranges.
 Consequence: a new tuning mode reuses this state instead of writing its own
 carrier; anything that keys a signal for measurement must freeze `K`.
+
+### ATU relay moves use a TX mute hold
+Context: host network and ATU on/off changes can arrive while TX is keyed, and
+the relay sequence takes longer than a single audio block.
+Decision: host direct apply and ATU on/off use a hold that spans the relay
+sequence plus lead and settle windows; the tune search keeps its carrier blank;
+the hold does not block graceful TX exit or emergency RF kill.
+Why: relays must never move under RF, and a host network update must not drop TX
+or wait for RX just because it arrived while keyed.
+Consequence: any new relay move path reuses the same mute-hold state machine;
+emergency paths remain the only ones allowed to kill RF under a held sequence.
+
+### Graceful TX exit replaces the direct RX switch
+Context: cutting the TX path right after PTT release leaves a step in the RF
+envelope and switches PA relays while samples may still be in the pipeline.
+Decision: a normal TX exit ramps every source to zero, drains the FPGA staging
+ring, waits the measured transport delay, and only then performs the RX commit;
+a new request cancels the exit before that commit. Emergency paths keep the
+immediate safe-line kill.
+Why: the RF envelope and the PA/T-R relay timing must be clean on a normal
+release, while a protection must never wait for a ramp.
+Consequence: `GetRadioMode()` still reports TX during the exit; callers that
+distinguish release from emergency use the exit-pending state, not the mode.
 
 ### PTT is arbitrated with fixed priority and a forced-RX latch
 Context: many sources can request TX (microphone, foot switch, CAT, CW keyer,
