@@ -17,7 +17,8 @@ HM_KEY_SRCS  = test_hm_key.c ../Devices/drv_hm_key_decode.c
 PCA9535_SRCS = test_pca9535.c ../Devices/drv_pca9535.c
 COBS_SRCS    = test_cobs.c ../App/app_cobs.c
 HLEXT_SRCS   = test_hostlink_ext.c ../App/app_hostlink_ext.c
-BINS = test_nvram test_hm_key test_pca9535 test_cobs test_hostlink_ext
+BINS = test_nvram test_hm_key test_pca9535 test_cobs test_hostlink_ext test_compressor
+COMP_SRCS    = test_compressor.c ../App/SDR/sdr_compressor.c
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
@@ -71,12 +72,18 @@ run-tx: tx_chain_harness
 test_hostlink_ext: $(HLEXT_SRCS)
 	$(CC) $(CFLAGS) -Istubs_hostlink -I../App -o $@ $(HLEXT_SRCS)
 
+# stubs_comp: empty IRQ guards. -D__GNUC_PYTHON__ makes CMSIS's arm_math.h build on the host.
+test_compressor: $(COMP_SRCS)
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 -Istubs_comp -I../App -I../App/SDR \
+	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(COMP_SRCS) -lm
+
 run: $(BINS)
 	./test_nvram
 	./test_hm_key
 	./test_pca9535
 	./test_cobs
 	./test_hostlink_ext
+	./test_compressor
 
 clean:
 	rm -f $(BINS) tx_chain_harness
