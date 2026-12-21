@@ -1,7 +1,7 @@
 #pragma once
 
 /* Reported over the host protocol base-info (App/app_hostlink). */
-#define BOARD_FW_VERSION "1.2.4"
+#define BOARD_FW_VERSION "1.2.4-rfg0"
 #define BOARD_FW_DATE    "Dec 20 2026, by R2RFE"
 
 /* RF ADC/DAC sampling clock: the clock generator OUT1 rate that feeds the FPGA
