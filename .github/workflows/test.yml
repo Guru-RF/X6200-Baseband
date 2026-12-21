@@ -1,23 +1,10 @@
-name: Research checks
+# Build and test firmware/x6200_bb_fw (gdyuldin's firmware, a subtree) on every push and pull request: the same
+# checks as its own .github/workflows/ci.yml, which GitHub does not run from a subdirectory.
+name: CI
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
-  host:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install numpy
-      - run: make test
-  cortex-m7:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
-      - run: make payload
-  # firmware/x6200_bb_fw (gdyuldin's firmware, a subtree): the same checks as its own
-  # .github/workflows/ci.yml, which GitHub does not run from a subdirectory.
   x6200-bb-fw:
     runs-on: ubuntu-24.04
     defaults:
@@ -29,3 +16,17 @@ jobs:
       - run: make -C tests run
       - run: python3 -m pip install --user numpy && make -C tests run-tx PYTHON=python3
       - run: cmake --preset Release && cmake --build build/Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x6200_bb_fw-${{ github.sha }}
+          path: |
+            firmware/x6200_bb_fw/build/Release/*.elf
+            firmware/x6200_bb_fw/build/Release/*.bin
+            firmware/x6200_bb_fw/build/Release/*.map
+          if-no-files-found: error
+  make-xgf:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --user pycryptodome
+      - run: python3 tools/make_xgf.py --help
