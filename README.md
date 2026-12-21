@@ -28,6 +28,20 @@ This repository is not affiliated with Xiegu. Flashing base firmware is at your 
 Each change has a host test in `firmware/x6200_bb_fw/tests/`. The CESSB change also adds a TX-chain harness
 (`make -C tests run-tx`) built from the real TX sources, which fails on v1.2.4 and passes with the fix.
 
+## Releases
+
+[GitHub releases](https://github.com/Guru-RF/X6200-Baseband/releases) are named after Georgy's version with our
+own count after it: `v1.2.4-rfg0` is his 1.2.4 with our first set of fixes, and `-rfg1`, `-rfg2` … are later fixes on
+the same upstream version. When Georgy releases a new version, the count starts again at `-rfg0` on top of it. The
+base reports the full name (for example `1.2.4-rfg0`), so the radio shows which build it runs.
+
+Each release is bench-tested on an X6200 before it is published. It carries:
+- the `.xgf`;
+- the plain `.bin` and `.elf`;
+- `SHA256SUMS`.
+
+OpenX6X00's base updater recognises our releases by these sums (from the OpenX6X00 release that brings X6200 base-firmware support).
+
 ## Bench results (X6200, dummy load, Red Pitaya on a coupler)
 
 - The firmware with these fixes flashes and runs: the base comes back in 4 s and keeps its PA-bias calibration.
