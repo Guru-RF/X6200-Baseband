@@ -83,11 +83,20 @@ static volatile uint32_t s_tx_mute_until_ms;
  * the PA if either stops in TX. Emergency RX is then completed in main loop. */
 #define APP_RADIO_TX_GUARD_TIMEOUT_MS 150u
 
+/* Codec block guard: silence longer than this while the codec runs means the
+ * I2S stream is dead; kill RF and reset instead of recovering. Tune on
+ * hardware. */
+#define APP_RADIO_CODEC_BLOCK_TIMEOUT_MS 30u
+
 static volatile uint32_t s_main_loop_cycles;
 static volatile uint32_t s_audio_block_cycles;
 static uint32_t          s_tx_guard_timeout_cycles;
 static bool              s_tx_guard_tripped;
-static volatile bool     s_emergency_rx;
+
+static uint32_t      s_codec_timeout_cycles;
+static uint32_t      s_codec_grace_cycles;
+static bool          s_codec_running;
+static volatile bool s_emergency_rx;
 
 static volatile uint32_t s_aic_samples;
 
@@ -1041,6 +1050,34 @@ static void tx_guard_tick(void *ctx) {
     }
 }
 
+static void codec_guard_task(void) {
+    uint32_t now     = Bsp_Time_GetCycles();
+    bool     fault   = Drv_Codec_IsFault();
+    bool     running = Drv_Codec_IsRunning();
+    bool     timeout = false;
+
+    if (!running) {
+        s_codec_running = false;
+        if (!fault) {
+            return;
+        }
+    } else {
+        if (!s_codec_running) {
+            s_codec_running      = true;
+            s_codec_grace_cycles = now;
+        }
+        timeout = (uint32_t)(now - s_codec_grace_cycles) >= s_codec_timeout_cycles &&
+                  (uint32_t)(now - s_audio_block_cycles) >= s_codec_timeout_cycles;
+    }
+    if (!fault && !timeout) {
+        return;
+    }
+    LOG_ERROR("codec stream fault, rf kill and reset");
+    Drv_Fpga_SetTxActive(0);
+    Drv_Fpga_TxReset();
+    Bsp_Board_FaultReset();
+}
+
 void App_Radio_SetTxSource(AppPttSource source) {
     s_tx_source         = source;
     s_tx_signal_inhibit = (source == APP_PTT_SOURCE_CALIB);
@@ -1097,6 +1134,11 @@ int App_Radio_Init(void) {
     s_tx_guard_timeout_cycles = (uint32_t)(
         ((uint64_t)Bsp_Time_GetCpuHz() * APP_RADIO_TX_GUARD_TIMEOUT_MS) /
         1000u);
+    s_codec_timeout_cycles = (uint32_t)(
+        ((uint64_t)Bsp_Time_GetCpuHz() * APP_RADIO_CODEC_BLOCK_TIMEOUT_MS) /
+        1000u);
+    s_codec_running     = false;
+    s_codec_grace_cycles = s_main_loop_cycles;
 
     s_carrier.carrier_on = false;
     s_carrier.env        = 0.0f;
@@ -1178,6 +1220,10 @@ int App_Radio_Init(void) {
     }
     if (Bsp_Time_StartTimer(BSP_TIME_TIMER_TX_GUARD, tx_guard_tick, 0) != 0) {
         LOG_ERROR("tx guard timer start failed");
+        return -1;
+    }
+    if (App_Scheduler_Add(codec_guard_task, 5u) != 0) {
+        LOG_ERROR("codec guard task add failed");
         return -1;
     }
     return 0;

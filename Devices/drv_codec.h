@@ -56,9 +56,15 @@ typedef enum {
 int Drv_Codec_Init(void);
 /* cb == 0 clears the hook. */
 int Drv_Codec_SetBlockCallback(DrvCodecBlockCb cb, void *ctx);
-/* Full-duplex DMA on (TX silent until a callback fills it). */
-int Drv_Codec_Start(void);
-int Drv_Codec_Stop(void);
+/*
+ * Full-duplex DMA on (TX silent until a callback fills it). An I2S DMA error
+ * stops the stream and latches a fault that only Init clears: there is no
+ * recovery from the driver, the application kills RF and resets the MCU.
+ */
+int  Drv_Codec_Start(void);
+int  Drv_Codec_Stop(void);
+bool Drv_Codec_IsRunning(void);
+bool Drv_Codec_IsFault(void);
 
 /* Remaining TX DMA I2S3 frames until the next reload, in stereo frames.
  * 0 when the codec is not running. */
