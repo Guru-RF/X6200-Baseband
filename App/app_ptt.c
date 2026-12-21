@@ -109,7 +109,11 @@ static void update_scan_output(void) {
     s_swr_scan_out = on;
     Bsp_Irq_RestoreLow(key);
 
-    App_Radio_SetTuneCarrier(on);
+    App_Radio_SetTuneCarrier(
+        on ? (App_Nvram_TxAllowed(App_RadioState_GetTxFreq())
+                  ? APP_RADIO_TUNE_CARRIER_ON
+                  : APP_RADIO_TUNE_CARRIER_BLANK)
+           : APP_RADIO_TUNE_CARRIER_OFF);
     App_Alc_SetSwrScanActive(on);
 }
 
@@ -141,20 +145,20 @@ static bool tx_mode_allowed(const AppPttStatus *st, bool scan_active) {
     return Sdr_Tx_ModeSupported(App_RadioState_GetTxMode());
 }
 
-/* Split, RIT and XIT are already folded into GetTxFreq(). The SWR scan is an
- * antenna measurement over the whole 1.5..54 MHz range, and the two-tone and
- * tandem-match calibrations are bench tools with their own frequency control, so
- * all bypass the NVRAM transmit ranges and keep only the absolute upper limit. */
-static bool tx_freq_allowed(bool wide) {
-    uint32_t freq = App_RadioState_GetTxFreq();
-
-    if (freq == 0u || freq > BOARD_TX_FREQ_MAX_HZ) {
+/* Split, RIT and XIT are already folded into GetTxFreq(). The SWR scan and the
+ * two-tone/tandem-match calibrations keep only the absolute upper limit here;
+ * the scan carrier itself is gated by App_Nvram_TxAllowed() on every frequency
+ * change so a sweep across disallowed ranges stays keyed but emits nothing. */
+bool App_Ptt_TxFreqAllowed(uint32_t freq_hz, AppPttSource source) {
+    if (freq_hz == 0u || freq_hz > BOARD_TX_FREQ_MAX_HZ) {
         return false;
     }
-    if (wide) {
+    if (source == APP_PTT_SOURCE_SWR_SCAN ||
+        source == APP_PTT_SOURCE_TWO_TONE ||
+        source == APP_PTT_SOURCE_TANDEM_CAL) {
         return true;
     }
-    return App_Nvram_TxAllowed(freq);
+    return App_Nvram_TxAllowed(freq_hz);
 }
 
 static void app_ptt_evaluate(void) {
@@ -192,7 +196,6 @@ static void app_ptt_evaluate(void) {
                    st.iptt || st.civptt || st.hptt || st.cwkey ||
                    st.calib || st.atu_tune || st.two_tone || st.tandem_cal ||
                    scan_request;
-    bool wide = scan_active || st.two_tone || st.tandem_cal;
 
     if (!request) {
         set_blocked(false);
@@ -227,7 +230,7 @@ static void app_ptt_evaluate(void) {
             set_blocked(true);
             LOG_DEBUG("tx refused, mode %u has no modulator",
                       (unsigned)App_RadioState_GetTxMode());
-        } else if (!tx_freq_allowed(wide)) {
+        } else if (!App_Ptt_TxFreqAllowed(App_RadioState_GetTxFreq(), cur)) {
             set_blocked(true);
             LOG_WARN("tx refused, frequency not allowed");
         } else if (App_Radio_SetRadioMode(APP_RADIO_MODE_TX) != 0) {
@@ -309,6 +312,15 @@ bool App_Ptt_IsSwrScanActive(void) {
 
 void App_Ptt_SetCalibrate(bool on) {
     set_host_flag(&s_status.calib, on);
+}
+
+void App_Ptt_RefreshSwrScanEmission(uint32_t tx_freq_hz) {
+    if (App_Ptt_GetSource() != APP_PTT_SOURCE_SWR_SCAN) {
+        return;
+    }
+    App_Radio_SetTuneCarrier(App_Nvram_TxAllowed(tx_freq_hz)
+                                 ? APP_RADIO_TUNE_CARRIER_ON
+                                 : APP_RADIO_TUNE_CARRIER_BLANK);
 }
 
 AppPttSource App_Ptt_GetSource(void) {

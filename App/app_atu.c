@@ -199,7 +199,7 @@ static void atu_publish(uint8_t sw, uint8_t l, uint8_t c) {
 }
 
 static void atu_recover(void) {
-    App_Radio_SetTuneCarrier(false);
+    App_Radio_SetTuneCarrier(APP_RADIO_TUNE_CARRIER_OFF);
     App_Ptt_SetAtuTune(false);
     App_Alc_SetAtuActive(false);
     Drv_AtuRelay_ClearFault();
@@ -222,7 +222,7 @@ static void apply_begin(uint8_t sw, uint8_t l, uint8_t c, bool mute) {
     s_apply.deadline = Bsp_Time_GetMs() + (mute ? APP_ATU_BLANK_MS : 0u);
     s_apply.active   = true;
     if (mute) {
-        App_Radio_SetTuneCarrier(false);
+        App_Radio_SetTuneCarrier(APP_RADIO_TUNE_CARRIER_OFF);
     }
 }
 
@@ -269,7 +269,7 @@ static void measure_begin(uint8_t sw, uint8_t l, uint8_t c, uint32_t settle_ms,
     s_meas.result   = 0.0f;
     s_meas.deadline = Bsp_Time_GetMs() + APP_ATU_BLANK_MS;
     s_meas.phase    = MPHASE_BLANK;
-    App_Radio_SetTuneCarrier(false);
+    App_Radio_SetTuneCarrier(APP_RADIO_TUNE_CARRIER_OFF);
 }
 
 static bool measure_step(void) {
@@ -283,7 +283,7 @@ static bool measure_step(void) {
 
     case MPHASE_APPLY:
         if (s_meas.idx >= 3u) {
-            App_Radio_SetTuneCarrier(true);
+            App_Radio_SetTuneCarrier(APP_RADIO_TUNE_CARRIER_ON);
             s_meas.deadline = Bsp_Time_GetMs() + s_meas.settle;
             s_meas.phase    = MPHASE_SETTLE;
             return false;
@@ -899,7 +899,7 @@ static void Atu_Tick(void) {
 
     case ATU_STATE_ABORT:
         if (!s_top.started) {
-            App_Radio_SetTuneCarrier(false);
+            App_Radio_SetTuneCarrier(APP_RADIO_TUNE_CARRIER_OFF);
             App_Ptt_ForceRx();
             s_top.deadline = Bsp_Time_GetMs() + APP_ATU_BLANK_MS;
             s_top.started  = true;

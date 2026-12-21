@@ -6,6 +6,7 @@
 #include "app_atu.h"
 #include "app_event.h"
 #include "app_fpga.h"
+#include "app_ptt.h"
 #include "app_radio.h"
 #include "app_radio_rfpath.h"
 #include "app_scheduler.h"
@@ -281,6 +282,8 @@ void App_RadioState_Apply(void) {
     uint32_t      new_rx_freq;
     uint32_t      new_tx_freq;
     bool          tx_active;
+    bool          force_rx;
+    AppPttSource  source;
     SdrModulation old_rx_mode;
     SdrModulation new_rx_mode;
     SdrModulation old_tx_mode;
@@ -333,8 +336,40 @@ void App_RadioState_Apply(void) {
      * While split-TX an active-VFO frequency change is RX-only. */
     new_rx_freq = branch_freq(&s_edit, false);
     new_tx_freq = branch_freq(&s_edit, true);
-    apply_branch_freq(tx_active ? old_tx_freq : old_rx_freq,
-                      tx_active ? new_tx_freq : new_rx_freq, tx_active);
+
+    /* While keyed, changing the TX actuator bands or the TX modulation must
+     * drop TX and latch every held PTT source; an in-band retune is allowed
+     * only if the new frequency is legal for the active source. The SWR scan
+     * sweeps across bands and keeps only the absolute frequency limit. */
+    source   = App_Ptt_GetSource();
+    force_rx = false;
+    if (tx_active) {
+        if (new_tx_mode != old_tx_mode) {
+            force_rx = true;
+        } else if (source == APP_PTT_SOURCE_SWR_SCAN) {
+            if (new_tx_freq != old_tx_freq &&
+                !App_Ptt_TxFreqAllowed(new_tx_freq, source)) {
+                force_rx = true;
+            }
+        } else if (!App_RadioRfPath_SameBand(old_tx_freq, new_tx_freq)) {
+            force_rx = true;
+        } else if (new_tx_freq != old_tx_freq &&
+                   !App_Ptt_TxFreqAllowed(new_tx_freq, source)) {
+            force_rx = true;
+        }
+    }
+    if (tx_active && source == APP_PTT_SOURCE_SWR_SCAN &&
+        new_tx_freq != old_tx_freq) {
+        App_Radio_SetTuneCarrier(APP_RADIO_TUNE_CARRIER_BLANK);
+    }
+    if (force_rx) {
+        LOG_WARN("keyed tx path change refused, forcing rx");
+        App_Ptt_ForceRx();
+        Sdr_Spectrum_NotifyRetune();
+    } else {
+        apply_branch_freq(tx_active ? old_tx_freq : old_rx_freq,
+                          tx_active ? new_tx_freq : new_rx_freq, tx_active);
+    }
 
     /* att/pre live per VFO but only the active VFO drives the shared hardware
      * line, so switching VFO re-applies the value of the new active VFO. rfg is
@@ -389,7 +424,11 @@ void App_RadioState_Apply(void) {
     if (new_tx_freq != old_tx_freq) {
         LOG_DEBUG("tx freq %u", (unsigned)new_tx_freq);
         App_Fpga_SetTxFrequency(new_tx_freq);
+        if (tx_active && !force_rx) {
+            App_Fpga_TxFlush();
+        }
     }
+    App_Ptt_RefreshSwrScanEmission(new_tx_freq);
 
     /* Publish only real committed-state transitions; a held edit returned
      * earlier and never reaches this point. The RX block is published

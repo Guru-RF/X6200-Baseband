@@ -115,9 +115,19 @@ uint16_t App_RadioRfPath_LpfCode(uint8_t index) {
     return s_lpf_code[index];
 }
 
+static uint8_t band_volt_index(uint32_t freq_hz) {
+    return index_from_edges(freq_hz, s_band_volt_hi,
+                            APP_RADIO_RFPATH_BAND_VOLT_COUNT - 1u);
+}
+
 uint16_t App_RadioRfPath_BandVoltMv(uint32_t freq_hz) {
-    return s_band_volt_mv[index_from_edges(
-        freq_hz, s_band_volt_hi, APP_RADIO_RFPATH_BAND_VOLT_COUNT - 1u)];
+    return s_band_volt_mv[band_volt_index(freq_hz)];
+}
+
+bool App_RadioRfPath_SameBand(uint32_t a_hz, uint32_t b_hz) {
+    return App_RadioRfPath_LpfIndex(a_hz) == App_RadioRfPath_LpfIndex(b_hz) &&
+           App_RadioRfPath_BpfIndex(a_hz) == App_RadioRfPath_BpfIndex(b_hz) &&
+           band_volt_index(a_hz) == band_volt_index(b_hz);
 }
 
 /*

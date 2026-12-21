@@ -60,6 +60,9 @@ void App_RadioRfPath_SetPre(bool on);
  * back to the antenna by subtracting it. */
 float App_RadioRfPath_GetRxGainDb(void);
 
+/* True when both frequencies select the same BPF, LPF and band-voltage
+ * indices; compares the actuators' bands, not the millivolt values. */
+bool     App_RadioRfPath_SameBand(uint32_t a_hz, uint32_t b_hz);
 uint8_t  App_RadioRfPath_BpfIndex(uint32_t freq_hz);
 uint16_t App_RadioRfPath_BpfCode(uint8_t index);
 uint8_t  App_RadioRfPath_LpfIndex(uint32_t freq_hz);

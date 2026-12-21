@@ -118,9 +118,9 @@ static volatile bool s_tx_signal_inhibit;
 #define APP_RADIO_TUNE_RAMP_MS 1u
 
 typedef struct {
-    volatile bool carrier_on;
-    float         env;
-    float         env_step;
+    volatile AppRadioTuneCarrierState state;
+    float                            env;
+    float                            env_step;
 } AppRadioCarrier;
 
 /* A hair below unity so the float -> Q1.31 conversion in App_Radio_TxPublish
@@ -504,8 +504,19 @@ void App_Radio_LogTxDrops(void) {
 /* Fill one block of the tune carrier: a ramped DC envelope on
  * I, zero on Q. Runs in the I2S DMA ISR. */
 static void radio_tune_carrier_block(uint32_t n, float *i, float *q) {
-    float target = s_carrier.carrier_on ? 1.0f : 0.0f;
+    AppRadioTuneCarrierState state  = s_carrier.state;
+    float                    target = (state == APP_RADIO_TUNE_CARRIER_ON)
+                                          ? 1.0f
+                                          : 0.0f;
 
+    if (state == APP_RADIO_TUNE_CARRIER_BLANK) {
+        s_carrier.env = 0.0f;
+        for (uint32_t k = 0u; k < n; ++k) {
+            i[k] = 0.0f;
+            q[k] = 0.0f;
+        }
+        return;
+    }
     for (uint32_t k = 0u; k < n; ++k) {
         if (s_carrier.env < target) {
             s_carrier.env += s_carrier.env_step;
@@ -755,7 +766,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         } else if (s_tx_source == APP_PTT_SOURCE_ATU_TUNE ||
             s_tx_source == APP_PTT_SOURCE_SWR_SCAN) {
             /* Tune carrier: no modulator, no monitor audio. The envelope
-             * blank (App_Radio_SetTuneCarrier(false)) owns the relay-switch mute
+             * blank (App_Radio_SetTuneCarrier(OFF)) owns the relay-switch mute
              * instead of s_tx_signal_inhibit. */
             radio_tune_carrier_block(DRV_CODEC_BLOCK_FRAMES, s_tx_pub_f_i,
                                     s_tx_pub_f_q);
@@ -1099,9 +1110,9 @@ bool App_Radio_TakeEmergencyRx(void) {
     return value;
 }
 
-void App_Radio_SetTuneCarrier(bool on) {
+void App_Radio_SetTuneCarrier(AppRadioTuneCarrierState state) {
     uint32_t key = Bsp_Irq_SaveLow();
-    s_carrier.carrier_on = on;
+    s_carrier.state = state;
     Bsp_Irq_RestoreLow(key);
 }
 
@@ -1140,10 +1151,11 @@ int App_Radio_Init(void) {
     s_codec_running     = false;
     s_codec_grace_cycles = s_main_loop_cycles;
 
-    s_carrier.carrier_on = false;
-    s_carrier.env        = 0.0f;
-    s_carrier.env_step   = 1.0f / ((float)APP_RADIO_TUNE_RAMP_MS *
-                               (float)BOARD_AUDIO_SAMPLE_RATE_HZ / 1000.0f);
+    s_carrier.state           = APP_RADIO_TUNE_CARRIER_OFF;
+    s_carrier.env             = 0.0f;
+    s_carrier.env_step        = 1.0f / ((float)APP_RADIO_TUNE_RAMP_MS *
+                                        (float)BOARD_AUDIO_SAMPLE_RATE_HZ /
+                                        1000.0f);
 
     Sdr_Resample_Init();
     Sdr_SSB_Init();

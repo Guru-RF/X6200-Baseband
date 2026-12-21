@@ -12,6 +12,12 @@ typedef enum {
     APP_RADIO_MODE_OFF
 } AppRadioMode;
 
+typedef enum {
+    APP_RADIO_TUNE_CARRIER_OFF = 0, /* ramp down to zero */
+    APP_RADIO_TUNE_CARRIER_ON,      /* ramp up to full level */
+    APP_RADIO_TUNE_CARRIER_BLANK    /* hard zero, envelope reset */
+} AppRadioTuneCarrierState;
+
 /* Silence published at the output while the RX/TX switch (pin diodes) settles
  * after entering TX: the transition ends by then and the FPGA switch adds its
  * own delay, so the signal reaches the air clear of the step. Single source of
@@ -83,11 +89,11 @@ void App_Radio_SetTxSource(AppPttSource source);
 /*
  * Tune carrier: when the TX source is APP_PTT_SOURCE_ATU_TUNE or
  * APP_PTT_SOURCE_SWR_SCAN the TX branch generates a steady carrier
- * (I = envelope, Q = 0) with a ramp instead of the modulator. on = false runs
- * the envelope down (the blank used while ATU relays switch, so no RF is emitted
- * during a relay pulse). Safe from any context.
+ * (I = envelope, Q = 0) with a ramp instead of the modulator. OFF ramps down,
+ * ON ramps up (the relay blank), BLANK resets the envelope and emits zeros
+ * immediately (SWR scan outside permitted TX ranges). Safe from any context.
  */
-void App_Radio_SetTuneCarrier(bool on);
+void App_Radio_SetTuneCarrier(AppRadioTuneCarrierState state);
 
 /*
  * Tandem-match ADC calibration carrier: when the TX source is

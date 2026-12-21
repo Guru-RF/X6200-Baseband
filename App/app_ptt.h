@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /*
  * TX/PTT arbiter. Combines every transmit source into one request and drives
@@ -74,6 +75,17 @@ bool App_Ptt_IsSwrScanActive(void);
 /* Winning source of the current TX request (fixed priority among active flags,
  * recomputed on every evaluation and flag change). */
 AppPttSource App_Ptt_GetSource(void);
+
+/* True when freq_hz may key TX for source: non-zero and at most
+ * BOARD_TX_FREQ_MAX_HZ; the SWR scan, two-tone and tandem-match calibration
+ * also bypass the NVRAM transmit ranges (the scan carrier is gated separately
+ * by App_Ptt_RefreshSwrScanEmission). */
+bool App_Ptt_TxFreqAllowed(uint32_t freq_hz, AppPttSource source);
+
+/* Gate the SWR scan tune carrier for tx_freq_hz via App_Nvram_TxAllowed()
+ * without leaving TX or latching PTT; called on scan frequency and source
+ * changes. */
+void App_Ptt_RefreshSwrScanEmission(uint32_t tx_freq_hz);
 
 /* Protection/guard requested RX. Any active source stays latched (no TX
  * re-entry until every source is released) and the ISR-safe hardware kill runs
