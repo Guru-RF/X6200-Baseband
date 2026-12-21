@@ -71,8 +71,8 @@ them to NVRAM.
 While transmitting, the mode prints the level, the learned transfer and slow
 gain, the measured forward power, the setpoint and the PA temperature once per
 second. The level adjusts the per-band drive; the meter correction compensates
-the frequency response of the tandem-match detector so the displayed power
-matches the true power. The correction is referenced to the 40 m detector
+the frequency response of the tandem-match detector in the voltage domain so the
+displayed power matches the true power. The correction is referenced to the 40 m detector
 response (40 m is zero): a band that reads slightly high carries a small
 negative correction, and the high bands carry a positive one.
 

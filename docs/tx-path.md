@@ -68,9 +68,9 @@ one input is used; the inputs are not mixed.
 - CW and CWR use no audio input; the internal keyer generates the signal.
 - ATU tune and SWR scan use no audio input; they generate an unmodulated carrier.
 
-The routing is fixed when the transmission starts and is not re-arranged while
-transmitting. The microphone pre-conditioning and equalizer apply only to the
-microphone input; the host and USB line-ins bypass them.
+The routing follows the winning TX source and is re-applied if that source
+changes while transmitting. The microphone pre-conditioning and equalizer apply
+only to the microphone input; the host and USB line-ins bypass them.
 
 When the optional host audio stream is enabled (see
 [custom-audio-protocol.md](custom-audio-protocol.md)), a host `TXIN` frame
@@ -146,10 +146,10 @@ bias as the PA heats up, on both channels. This is a thermal correction, not par
 of the ALC, and it never raises the bias above the calibrated value.
 
 The bias DACs are driven only on board revisions whose calibration is known to
-this firmware (revisions 0 and 1). On any other revision the firmware leaves the
-PA unbiased, which makes the radio receive-only until that revision is verified.
-The detected revision is reported to the host as `1.0.<rev>` in the base-info
-response.
+this firmware (revisions 0 and 1). On any other revision, or if the bias DAC
+fails to start, the firmware refuses transmission and leaves the PA unbiased
+until that revision is verified. The detected revision is reported to the host
+as `1.0.<rev>` in the base-info response.
 
 ## Tune carriers
 
@@ -157,8 +157,10 @@ For the automatic antenna tuner and for SWR scanning, the transmit branch can
 generate a steady, unmodulated carrier with a smooth ramp instead of the
 modulator:
 
-- **ATU tune** — the tuner keys the carrier for each measurement and blanks it
-  while its relays switch, so the antenna network is never switched under RF.
+- **ATU tune** — the tuner starts only from receive with no TX source active,
+  keys the carrier for each measurement and blanks it while its relays switch,
+  so the antenna network is never switched under RF. A tune aborts on a source
+  change, TX inhibit or loss, relay fault, timeout, or a host disable.
 - **SWR scan** — the host sweeps the frequency while the firmware holds a low
   unmodulated carrier, letting the host GUI read the SWR across the band.
 
@@ -177,7 +179,9 @@ the transmit frequency.
 
 Several independent sources can request transmission: the microphone PTT, a
 foot or hand switch, a CAT command from the host, the CW key, a calibration
-request, and the tuner/scan carriers. An arbiter combines them on a
-"first source wins" basis and holds the transmission until every source is
+request, and the tuner/scan carriers. An arbiter picks a deterministic winner
+among the active sources (tune, calibration sources, voice/host PTT, CW, then
+SWR scan) and recomputes it whenever the flags or TX mode change, so the audio
+input follows the active source. The transmission is held until every source is
 released. After a protection forces the radio back to receive, a still-held
 source cannot immediately re-enter transmit until it is released.

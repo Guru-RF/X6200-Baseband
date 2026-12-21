@@ -313,6 +313,10 @@ static void hostlink_run_host_cmd(uint16_t cmd) {
         App_Atu_RequestTune();
         break;
     case HOSTLINK_CMD_CAL_SAVE:
+        if (App_Radio_GetRadioMode() == APP_RADIO_MODE_TX) {
+            LOG_WARN("calib save refused while tx");
+            break;
+        }
         LOG_INFO("host cmd 0x8005 (calib save)");
         (void)App_HostCmd_CalibSave();
         break;
@@ -322,6 +326,7 @@ static void hostlink_run_host_cmd(uint16_t cmd) {
         break;
     case HOSTLINK_CMD_IAP:
         LOG_INFO("host cmd 0x800A (IAP)");
+        App_Radio_EmergencyTxOff();
         Bsp_Time_DelayMs(100);
         Bsp_Boot_EnterIap();
         break;

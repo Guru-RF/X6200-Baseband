@@ -4,8 +4,10 @@
 
 /*
  * TX/PTT arbiter. Combines every transmit source into one request and drives
- * the radio TX/RX transition from the main loop. The forced-RX latch keeps a
- * still-held source from re-entering TX after protection forced RX.
+ * the radio TX/RX transition from the main loop. The winner is the
+ * highest-priority active source, recomputed whenever flags or TX mode change.
+ * The forced-RX latch keeps any still-held source from re-entering TX after
+ * protection forced RX.
  */
 typedef enum {
     APP_PTT_SOURCE_NONE = 0,
@@ -69,12 +71,13 @@ void App_Ptt_SetTandemCal(bool on);
  * ISR-safe (plain read of a volatile flag). */
 bool App_Ptt_IsSwrScanActive(void);
 
-/* Source that caused the current TX request. It is latched when the first
- * source becomes active and stays until every source is released. */
+/* Winning source of the current TX request (fixed priority among active flags,
+ * recomputed on every evaluation and flag change). */
 AppPttSource App_Ptt_GetSource(void);
 
-/* Protection requested RX. If a source is active it stays latched: no TX
- * re-entry until every source is released. Drops the radio to RX when needed. */
+/* Protection/guard requested RX. Any active source stays latched (no TX
+ * re-entry until every source is released) and the ISR-safe hardware kill runs
+ * at once; the main loop completes the RX transition on the PTT event. */
 void App_Ptt_ForceRx(void);
 
 /* Snapshot of the source flags and the latch under the IRQ lock. */

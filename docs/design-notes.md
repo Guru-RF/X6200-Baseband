@@ -217,7 +217,9 @@ address, and every write is a masked read-modify-write against that shadow
 Why: independent writers doing raw register writes would clobber bits owned by
 another feature; the shadow makes bit ownership explicit.
 Consequence: add a new signal as a masked field with its own mask; never write
-the whole register from a client.
+the whole register from a client. The shared ATU L/C expander keeps each bank's
+latch line inside that bank's mask, so the two disjoint masks never clobber each
+other's latched state.
 
 ### Slow hardware runs as a non-blocking automaton
 Context: relays and similar actuators need a pulse sequence that lasts many
@@ -349,17 +351,20 @@ carrier must not exist while contacts are switching.
 Consequence: a new tuning mode reuses this state instead of writing its own
 carrier; anything that keys a signal for measurement must freeze `K`.
 
-### PTT is arbitrated with first-wins and a forced-RX latch
+### PTT is arbitrated with fixed priority and a forced-RX latch
 Context: many sources can request TX (microphone, foot switch, CAT, CW keyer,
 calibration, ATU, SWR scan).
-Decision: one arbiter (`App/app_ptt.*`) combines the sources, latches the first
-source that becomes active and holds it until every source is released; a
-protection trip forces RX and latches "blocked" so a still-held source cannot
-re-key.
-Why: a source that is still held after a forced RX must not immediately restart
-transmission, and the decision must not be scattered across sources.
-Consequence: a new TX source is an enum entry plus a setter; the transition is
-decided in the main loop, never inside an ISR or a command handler.
+Decision: one arbiter (`App/app_ptt.*`) combines the sources, picks a
+deterministic highest-priority active source and recomputes it whenever the flags
+or TX mode change, holding TX until every source is released; a protection trip
+for a still-held source latches "blocked" (the ISR does only the hardware kill
+and the main loop completes the RX switch) so the source cannot re-key.
+Why: overlapping sources must not keep a stale TX path or signal inhibit, a
+still-held source must not immediately restart transmission after a forced RX,
+and the decision must not be scattered across sources.
+Consequence: a new TX source is an enum entry plus a setter and a priority slot;
+the transition is decided in the main loop, never inside an ISR or a command
+handler.
 
 ## Protection and safety
 

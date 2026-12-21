@@ -1028,10 +1028,10 @@ void App_Alc_SetPowerLimit(float txpwr_w) {
     if (txpwr_w <= 0.0f) {
         txpwr_w = 0.0f;
     } else {
-        k_mod = sqrtf(txpwr_w / BOARD_TX_MAX_POWER_W);
-        if (k_mod > 1.0f) {
-            k_mod = 1.0f;
+        if (txpwr_w > BOARD_TX_MAX_POWER_W) {
+            txpwr_w = BOARD_TX_MAX_POWER_W;
         }
+        k_mod = sqrtf(txpwr_w / BOARD_TX_MAX_POWER_W);
     }
 
     irq = Bsp_Irq_Save();

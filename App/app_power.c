@@ -42,6 +42,9 @@ static uint16_t         s_countdown_s = BOARD_AUTO_OFF_COUNTDOWN_S;
 static void poweroff_phase0(void) {
     int rc;
 
+    /* Silence RF before any blocking rail step; the later OFF switch only
+     * finishes the shutdown bookkeeping. */
+    App_Radio_EmergencyTxOff();
     Bsp_I2c2_Abort();
     rc = Drv_Charger_InhibitCharge();
     if (rc != 0) {

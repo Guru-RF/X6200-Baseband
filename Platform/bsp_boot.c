@@ -1,5 +1,6 @@
 #include "bsp_boot.h"
 
+#include "bsp_board.h"
 #include "bsp_time.h"
 #include "bsp_uart.h"
 
@@ -105,6 +106,8 @@ void Bsp_Boot_SetPreHandoffHook(void (*hook)(void)) {
 }
 
 void Bsp_Boot_EnterIap(void) {
+    /* Drop PA supply, bias and switch lines before any delay or rail step. */
+    Bsp_Board_RfKill();
     /* Drain the asynchronous DEBUG log while IRQs are still on. */
     Bsp_Time_DelayMs(BSP_BOOT_LOG_DRAIN_MS);
 

@@ -65,9 +65,16 @@ void App_Radio_TxPublish(float *i, float *q, uint32_t count);
  * non-zero. Call once per second from housekeeping (main context). */
 void App_Radio_LogTxDrops(void);
 
+/* ISR-safe immediate TX kill: request the FPGA RX branch and force the PA
+ * power, bias enable, T/R relays and ACC TRX to the safe RX/off state. Leaves
+ * the mode unchanged and marks an emergency RX for the main loop. */
+void App_Radio_EmergencyTxOff(void);
+/* Read and clear the emergency RX request. Main loop context. */
+bool App_Radio_TakeEmergencyRx(void);
+
 /*
  * Winner of the PTT arbitration, pushed by app_ptt whenever it changes (the
- * first source to request TX, held until every source is released). The radio
+ * highest-priority active source, recomputed on flags/mode changes). The radio
  * derives the TX audio input from it and inhibits the TX signal path for a
  * calibration request so the PA is keyed without a signal.
  */

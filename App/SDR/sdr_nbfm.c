@@ -71,6 +71,7 @@ static FirstOrderIIR pre = SDR_NBFM_PRE_IIR_INIT;
 static FirstOrderIIR de  = SDR_NBFM_DE_IIR_INIT;
 
 static Sdr_DC_Filter s_dc;
+static Sdr_DC_Filter s_tx_dc;
 
 static arm_fir_instance_f32 s_fir_chan[SDR_NBFM_BAND_COUNT][2];
 static float s_fir_chan_state[SDR_NBFM_BAND_COUNT][2][SDR_NBFM_FIR_CHAN_STATE_SIZE];
@@ -221,6 +222,8 @@ void Sdr_NBFM_Init(void) {
     design_audio_filter();
 
     s_dc.alpha = (float)M_TWOPI * SDR_NBFM_DC_BLOCK_FREQ / SDR_NBFM_RATE;
+    s_tx_dc.alpha = s_dc.alpha;
+    Sdr_DC_Filter_Reset(&s_tx_dc);
     s_state.band = SDR_NBFM_BAND_10K;
     s_pending.reset_rx = true;
     s_pending.reset_tx = true;
@@ -251,6 +254,7 @@ static void apply_pending(void) {
         s_pending.reset_tx = false;
         pre.x1 = 0.0f;
         pre.y1 = 0.0f;
+        Sdr_DC_Filter_Reset(&s_tx_dc);
         s_tx_angles[SDR_NBFM_BLOCK_SIZE - 1] = 0.0f;
     }
     if (s_pending.reset_metric) {
@@ -320,7 +324,15 @@ void Sdr_NBFM_Mod(const float *audio, Sdr_IQ_Data *data) {
         if (bc->emphasis) {
             v = first_order_iir(&pre, v);
         }
+        v = Sdr_DC_Filter_Apply(&s_tx_dc, v);
         last_phase += k * v;
+        /* The per-sample step is bounded below pi, so one wrap keeps the
+         * accumulator small without an unbounded reduction loop. */
+        if (last_phase >= (float)M_PI) {
+            last_phase -= (float)M_TWOPI;
+        } else if (last_phase < (float)M_PI * -1.0f) {
+            last_phase += (float)M_TWOPI;
+        }
         s_tx_angles[i] = last_phase;
     }
     Bsp_Cordic_SinCos(s_tx_angles, data->q, data->i, data->size);

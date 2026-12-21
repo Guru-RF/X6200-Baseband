@@ -99,16 +99,31 @@ With both paddles squeezed, iambic A/B alternate the dit/dah sequence, while
 ultimatic repeats the last-pressed paddle without alternation. Index 34
 (`0x0088`) carries the QSK hold-off and the dah/dot duration ratio.
 
+### ATU network command word
+
+Index 17 (`0x0044`) carries an explicit ATU network selection:
+
+| Bits | Field |
+|---|---|
+| `0..7` | C (capacitor) code |
+| `8..15` | L (inductor) code |
+| `16` | SW (0/1) |
+
+C and L are six-bit codes; out-of-range values are clamped. The network is
+applied in C, L, SW order. The same packing is used for the ATU parameters in
+the telemetry packet. The all-ones word is the never-written sentinel and is
+ignored.
+
 ### Host commands (`0xFFFE`)
 
 | Code | Action |
 |---|---|
 | `0x8002` | reset AGC statistics |
 | `0x8003` | dump calibration summary to the log |
-| `0x8004` | start an ATU tune |
-| `0x8005` | save the calibration block |
+| `0x8004` | start an ATU tune (only from RX with no TX source active) |
+| `0x8005` | save the calibration block (ignored while transmitting) |
 | `0x8009` | power off |
-| `0x800A` | enter the bootloader (IAP) |
+| `0x800A` | enter the bootloader (IAP), with TX lines forced safe first |
 
 ## Extended page
 

@@ -24,9 +24,19 @@ flowchart TD
 Sensors are read in a periodic housekeeping tick over the I2C buses and the
 microcontroller ADC. When sensor data cannot be read, it is treated as unsafe
 rather than assumed good, so a failed sensor fails safe. Any trip inhibits
-charging, and the relevant trips also cut transmission. Thresholds and their
-hysteresis (release) values are configured in the platform board configuration
-file; this document describes what they control rather than the numbers.
+charging, and the relevant trips also cut transmission. A failed ADC monitor
+transfer or a scan stall also inhibits TX immediately and releases only after
+healthy scans resume. Thresholds and their hysteresis (release) values are
+configured in the platform board configuration file; this document describes
+what they control rather than the numbers.
+
+TX teardown is split by context: protection trips in the timer ISR stop the
+FPGA drive and force the PA supply, bias enable, T/R relays and ACC TRX to the
+safe receive state directly, and the main loop completes the RF-path switch.
+Fault handlers and the HAL error handler force the same safe lines and reset
+the controller. A high-priority guard tick drops the PA if the main loop or
+audio stream stalls while transmitting, and leaving TX, entering the bootloader
+or powering off all use the same safe-line path.
 
 ## Battery temperature
 
@@ -108,6 +118,7 @@ main loop, so it stays reachable even if the main loop is busy.
 | PA over-temperature | Inhibit TX (latched) | Valid reading at/below release |
 | Invalid PA thermistor | Inhibit TX (latched) | Valid reading returns |
 | High VSWR during TX | Force RX (one-shot) | Source released; ALC clamp recovers |
+| ADC monitor DMA error or scan stall | Inhibit TX (latched) | Healthy scans resume |
 | External DC too low | Inhibit charging | Input voltage recovers |
 | Sensor data unknown | Inhibit charging | Valid reading returns |
 | Power button long press | Power-off | — |

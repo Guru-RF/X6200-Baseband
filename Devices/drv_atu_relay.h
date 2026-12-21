@@ -11,8 +11,10 @@
  * the L and C banks live on expander 0x24. The LPF owns bits [15:6] of 0x21.
  * Every write goes through Devices/drv_pca9535 as a masked read-modify-write,
  * so the two owners never clobber each other and the shared output shadow stays
- * authoritative. A failed phase is retried on the next tick and is never
- * reported as latched until the whole sequence succeeds.
+ * authoritative. The bank latch lines P0.0 (L) and P0.7 (C) are part of the
+ * sequence masks. A failed phase is retried on the next tick up to the driver
+ * timeout and is never reported as latched until the whole sequence succeeds;
+ * an exhausted sequence sets the fault flag and leaves the group cache unknown.
  */
 
 typedef enum {
@@ -37,6 +39,12 @@ void Drv_AtuRelay_Request(DrvAtuGroup g, uint8_t sel);
 
 /* True while a pulse sequence is running or a deferred request is waiting. */
 bool Drv_AtuRelay_Busy(void);
+
+/* True after a sequence exhausted its retries. Requests are ignored until the
+ * owner clears the fault; the failed group stays unknown so its next accepted
+ * request pulses again. */
+bool Drv_AtuRelay_IsFault(void);
+void Drv_AtuRelay_ClearFault(void);
 
 /* Advance the active sequence by one phase when its dwell has elapsed. Called
  * from the app_atu tick (main loop). */

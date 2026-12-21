@@ -1,9 +1,11 @@
 #include "app_radio_rfpath.h"
 
+#include "app_ptt.h"
 #include "app_scheduler.h"
 #include "board_config.h"
 #include "bsp_band_volt.h"
 #include "bsp_log.h"
+#include "bsp_time.h"
 #include "drv_pca9535.h"
 
 #define LOG_TAG "app.radio_rfpath"
@@ -67,6 +69,10 @@ static int8_t   s_lpf_playing = -1;
 static int8_t   s_lpf_applied = -1;
 static uint16_t s_lpf_values[4];
 static DrvPca9535Sequence s_lpf_seq;
+static int8_t   s_lpf_failed_target = -1;
+static bool     s_lpf_fault;
+/* TX blank while an LPF sequence runs and for the contact settle after it. */
+static volatile uint32_t s_lpf_blank_until_ms;
 
 /* Requested RX front-end state; the driver retry converges the hardware to it. */
 static struct {
@@ -173,33 +179,64 @@ float App_RadioRfPath_GetRxGainDb(void) {
     return db;
 }
 
-/*
- * The LPF runs as a four-phase pulse sequence: reset, release, new code,
- * release. The sequence runner owns the dwell and retries a failed phase
- * without advancing, so a target that moves mid-sequence is picked up after
- * the current sequence finishes and applied only when the whole sequence has
- * been written. Static 0x20 writes are retried here as well.
- */
-static void App_RadioRfPath_Task(void) {
-    (void)Drv_Pca9535_Retry(DRV_PCA9535_ADDR_PREAMP);
+static void lpf_blank_arm(uint32_t ms) {
+    uint32_t until = Bsp_Time_GetMs() + ms;
 
-    if (Drv_Pca9535_SequenceBusy(&s_lpf_seq)) {
-        (void)Drv_Pca9535_SequenceTick(&s_lpf_seq);
-        if (Drv_Pca9535_SequenceBusy(&s_lpf_seq)) {
-            return;
-        }
-        s_lpf_applied = s_lpf_playing;
+    if ((int32_t)(until - s_lpf_blank_until_ms) > 0) {
+        s_lpf_blank_until_ms = until;
     }
+}
 
-    if (s_lpf_target < 0 || s_lpf_target == s_lpf_applied) {
-        return;
-    }
+static void lpf_begin_sequence(void) {
     s_lpf_playing   = s_lpf_target;
     s_lpf_values[0] = APP_RADIO_RFPATH_LPF_RESET;
     s_lpf_values[1] = 0u;
     s_lpf_values[2] = App_RadioRfPath_LpfCode((uint8_t)s_lpf_playing);
     s_lpf_values[3] = 0u;
+    /* Cover the four phases plus the contact settle until the next task tick
+     * extends or expires it. */
+    lpf_blank_arm((uint32_t)BOARD_RF_RELAY_STEP_MS * 5u);
     (void)Drv_Pca9535_SequenceStart(&s_lpf_seq);
+}
+
+/*
+ * The LPF runs as a four-phase pulse sequence: reset, release, new code,
+ * release. The sequence runner owns the dwell and retries a failed phase
+ * without advancing, so a target that moves mid-sequence is picked up after
+ * the current sequence finishes and applied only when the whole sequence has
+ * been written. A failed sequence latches a TX lockout and forces RX.
+ */
+static void App_RadioRfPath_Task(void) {
+    (void)Drv_Pca9535_Retry(DRV_PCA9535_ADDR_PREAMP);
+
+    if (s_lpf_fault) {
+        if (s_lpf_target == s_lpf_failed_target) {
+            return;
+        }
+        s_lpf_fault = false;
+    }
+
+    if (Drv_Pca9535_SequenceBusy(&s_lpf_seq)) {
+        (void)Drv_Pca9535_SequenceTick(&s_lpf_seq);
+        if (Drv_Pca9535_SequenceBusy(&s_lpf_seq)) {
+            lpf_blank_arm((uint32_t)BOARD_RF_RELAY_STEP_MS * 2u);
+            return;
+        }
+        if (Drv_Pca9535_SequenceFailed(&s_lpf_seq)) {
+            s_lpf_fault         = true;
+            s_lpf_failed_target = s_lpf_playing;
+            LOG_ERROR("lpf relay sequence failed, tx locked out");
+            App_Ptt_ForceRx();
+            return;
+        }
+        s_lpf_applied = s_lpf_playing;
+        lpf_blank_arm(BOARD_RF_RELAY_STEP_MS);
+    }
+
+    if (s_lpf_target < 0 || s_lpf_target == s_lpf_applied) {
+        return;
+    }
+    lpf_begin_sequence();
 }
 
 void App_RadioRfPath_SetFreq(uint32_t freq_hz) {
@@ -210,12 +247,30 @@ void App_RadioRfPath_SetFreq(uint32_t freq_hz) {
                                   App_RadioRfPath_BpfCode(code));
     s_lpf_target = (int8_t)App_RadioRfPath_LpfIndex(freq_hz);
     Bsp_BandVolt_SetMillivolts(App_RadioRfPath_BandVoltMv(freq_hz));
+
+    if (!s_lpf_fault && !Drv_Pca9535_SequenceBusy(&s_lpf_seq) &&
+        s_lpf_target >= 0 && s_lpf_target != s_lpf_applied) {
+        lpf_begin_sequence();
+    } else if (s_lpf_target != s_lpf_applied ||
+               Drv_Pca9535_SequenceBusy(&s_lpf_seq)) {
+        lpf_blank_arm((uint32_t)BOARD_RF_RELAY_STEP_MS * 5u);
+    }
 }
 
 bool App_RadioRfPath_LpfWillChange(uint32_t freq_hz) {
     return s_lpf_target != (int8_t)App_RadioRfPath_LpfIndex(freq_hz) ||
            Drv_Pca9535_SequenceBusy(&s_lpf_seq) ||
-           s_lpf_applied != s_lpf_target;
+           s_lpf_applied != s_lpf_target || s_lpf_fault;
+}
+
+uint32_t App_RadioRfPath_TxBlankRemainingMs(void) {
+    int32_t left = (int32_t)(s_lpf_blank_until_ms - Bsp_Time_GetMs());
+
+    return left > 0 ? (uint32_t)left : 0u;
+}
+
+bool App_RadioRfPath_IsFault(void) {
+    return s_lpf_fault;
 }
 
 int App_RadioRfPath_Init(void) {
@@ -233,6 +288,10 @@ int App_RadioRfPath_Init(void) {
     s_lpf_seq.phase   = 0u;
     s_lpf_seq.retry   = 0u;
     s_lpf_seq.active  = false;
+    s_lpf_seq.failed  = false;
+    s_lpf_fault       = false;
+    s_lpf_failed_target = -1;
+    s_lpf_blank_until_ms = 0u;
 
     /* Force preamp/att/gain to their boot defaults in one masked write so a
      * zeroed shadow cannot be mistaken for "already applied". BPF and LPF are

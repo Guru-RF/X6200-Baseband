@@ -18,12 +18,15 @@
  * The band-voltage analog output (PA3 PWM) is a third band-driven actuator and
  * is set from the same SetFreq() call.
  *
- * SetFreq() writes the BPF synchronously and only updates the LPF target; the
- * non-blocking relay pulse sequence runs from App_RadioRfPath_Task() so the main
- * loop is never held. A failed LPF phase is retried without advancing, and the
- * target is reported applied only after the whole sequence lands. A fast VFO
- * sweep collapses intermediate relays and plays only the final sequence.
- * Index/code helpers are pure and exported for tests.
+ * SetFreq() writes the BPF synchronously and updates the LPF target, starting
+ * the non-blocking relay pulse sequence immediately when it is idle; the task
+ * advances it so the main loop is never held. A failed LPF phase is retried
+ * without advancing up to a bounded timeout, and the target is reported applied
+ * only after the whole sequence lands; a sequence that still fails latches a
+ * TX lockout and forces RX. The TX blank stays armed while the sequence runs and
+ * for the contact settle after it. A fast VFO sweep collapses intermediate
+ * relays and plays only the final sequence. Index/code helpers are pure and
+ * exported for tests.
  *
  * rfg is the host-facing RF gain 0..100; GainCode() maps it to the HMC472A code
  * the hardware expects (higher rfg = less attenuation; the exact formula is in
@@ -43,6 +46,12 @@ void App_RadioRfPath_SetFreq(uint32_t freq_hz);
  * change the target. Used to decide whether a TX branch change needs the FPGA
  * mute. */
 bool App_RadioRfPath_LpfWillChange(uint32_t freq_hz);
+/* Remaining TX blank time in milliseconds (relay sequence plus contact
+ * settle), 0 when the LPF is settled. Safe from the codec ISR. */
+uint32_t App_RadioRfPath_TxBlankRemainingMs(void);
+/* True after an LPF relay sequence exhausted its retries; TX is refused until
+ * a different target is requested. */
+bool App_RadioRfPath_IsFault(void);
 void App_RadioRfPath_SetRfg(uint8_t rfg);
 void App_RadioRfPath_SetAtt(bool on);
 void App_RadioRfPath_SetPre(bool on);

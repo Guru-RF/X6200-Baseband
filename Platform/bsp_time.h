@@ -8,6 +8,7 @@
 typedef enum {
     BSP_TIME_TIMER_PROTECT = 0, /* TIM6: 10 ms housekeeping/protection tick */
     BSP_TIME_TIMER_CW_KEY,      /* TIM7: ~3 kHz CW paddle debounce tick */
+    BSP_TIME_TIMER_TX_GUARD,    /* TIM7: high-priority TX stall guard tick */
     BSP_TIME_TIMER_COUNT
 } BspTimeTimer;
 

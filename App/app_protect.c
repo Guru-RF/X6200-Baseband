@@ -81,6 +81,9 @@ static uint8_t               s_charge_allow_samples;
 static volatile bool         s_user_charge_enabled = true;
 /* STICKY: PA over-temperature or invalid NTC reading blocks TX. */
 static bool                  s_pa_tx_inhibit;
+static bool                  s_pa_hot_logged;
+static bool                  s_adc_tx_inhibit;
+static uint8_t               s_adc_ok_ticks;
 static bool                  s_cell_fallback_warned;
 static uint16_t              s_pa_ntc_trip_code;
 static uint16_t              s_pa_ntc_release_code;
@@ -523,6 +526,7 @@ static void adc_dma_diagnostics(void) {
     static uint32_t errors_logged;
     static uint32_t gap_max_cycles;
     static uint32_t log_tick;
+    static uint32_t errors_prev_tick;
     DrvAdcMonStats st;
     uint32_t now;
     uint32_t elapsed;
@@ -540,6 +544,7 @@ static void adc_dma_diagnostics(void) {
             (uint32_t)(((uint64_t)cpu_hz * DRV_ADC_MON_SCAN_PERIOD_US) / 1000000u);
         cycles_prev = now;
         scans_prev = st.scans;
+        errors_prev_tick = st.dma_errors;
         return;
     }
 
@@ -560,6 +565,32 @@ static void adc_dma_diagnostics(void) {
      * was held long enough to swallow at least one further completion event. */
     gap_bad = gap_max_cycles > (scan_cycles + scan_cycles / 2u);
 
+    /* Short TX interlock: any new DMA error or a scan gap over a few ms cuts TX
+     * at once, much earlier than the 0.5 s snapshot check; release waits for
+     * 100 ms of healthy ticks. */
+    {
+        bool dma_err_new = st.dma_errors != errors_prev_tick;
+        bool scan_bad = stalled || (expected >= 4u && scans * 2u < expected);
+
+        errors_prev_tick = st.dma_errors;
+        if (dma_err_new || scan_bad) {
+            s_adc_ok_ticks = 0u;
+            if (!s_adc_tx_inhibit) {
+                s_adc_tx_inhibit = true;
+                LOG_WARN("adc fault, tx inhibited");
+                App_Ptt_ForceRx();
+            }
+        } else if (s_adc_tx_inhibit) {
+            if (s_adc_ok_ticks < 10u) {
+                s_adc_ok_ticks++;
+            }
+            if (s_adc_ok_ticks >= 10u) {
+                s_adc_tx_inhibit = false;
+                LOG_INFO("adc healthy, tx released");
+            }
+        }
+    }
+
     if ((s_tick - log_tick) < 100u) {
         return;
     }
@@ -576,7 +607,6 @@ static void adc_dma_diagnostics(void) {
                      (unsigned)gap_us, stalled ? ", stalled" : "");
             overruns_logged = st.overruns;
             errors_logged = st.dma_errors;
-            // TODO: maybe stop TX
         }
         missed_logged = missed_total;
 
@@ -671,8 +701,16 @@ static void evaluate(void) {
                             s_snap.pa_ntc_raw >= s_pa_ntc_release_code);
     }
     if (s_pa_tx_inhibit) {
-        LOG_WARN("PA hot or temp fault, forcing rx");
-        App_Ptt_ForceRx();
+        if (!s_pa_hot_logged) {
+            s_pa_hot_logged = true;
+            LOG_WARN("PA hot or temp fault, forcing rx");
+            App_Ptt_ForceRx();
+        } else if (App_Radio_GetRadioMode() == APP_RADIO_MODE_TX) {
+            /* Close the TX-entry race without logging on every tick. */
+            App_Ptt_ForceRx();
+        }
+    } else {
+        s_pa_hot_logged = false;
     }
 
     /* VSWR protection is a one-shot event: the DMA ISR only sets the flag,
@@ -716,7 +754,7 @@ static void evaluate(void) {
     if (s_soc_low) {
         flags |= APP_PROTECT_FLAG_SOC_LOW;
     }
-    if (s_pa_tx_inhibit) {
+    if (s_pa_tx_inhibit || s_adc_tx_inhibit) {
         flags |= APP_PROTECT_FLAG_TX_CUT;
     }
     if (s_pa_tx_inhibit && s_snap.pa_valid &&
@@ -781,7 +819,7 @@ void App_Protect_GetSnapshot(AppProtectSnapshot *out) {
 }
 
 bool App_Protect_IsTxInhibited(void) {
-    return s_pa_tx_inhibit;
+    return s_pa_tx_inhibit || s_adc_tx_inhibit;
 }
 
 bool App_Protect_IsBattWarning(void) {
