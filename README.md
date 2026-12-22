@@ -54,6 +54,7 @@ OpenX6X00's base updater recognises our releases by these sums (from the OpenX6X
 
 Bench write-ups: [issue #1](https://github.com/Guru-RF/X6200-Baseband/issues/1),
 [PR #3](https://github.com/Guru-RF/X6200-Baseband/pull/3) (closed; its change is in `main`).
+The procedure for driving the radio is [docs/BENCH-SKILL.md](docs/BENCH-SKILL.md).
 
 ## Build
 
