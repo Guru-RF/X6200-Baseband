@@ -84,7 +84,7 @@ static bool                  s_pa_tx_inhibit;
 static bool                  s_pa_hot_logged;
 static bool                  s_adc_tx_inhibit;
 static uint8_t               s_adc_ok_ticks;
-static bool                  s_cell_fallback_warned;
+static bool                  s_cell_invalid_warned;
 static uint16_t              s_pa_ntc_trip_code;
 static uint16_t              s_pa_ntc_release_code;
 
@@ -94,6 +94,8 @@ static bool s_batt_temp_low;
 static bool s_batt_temp_cold;
 static bool s_cell_ov;
 static bool s_cell_uv;
+static bool s_chg_full;
+static uint8_t s_chg_term_count;
 static bool s_pack_low;
 static bool s_soc_low;
 static bool s_dc_in_low;
@@ -132,22 +134,16 @@ static bool latch_low(bool state, int32_t value, int32_t trip,
     return value < release;
 }
 
-/* Per-cell voltages; a pack without CellX wiring reports zeros, so fall back to
- * Batt/2 and warn once (pack-provisioning variance). */
-static void per_cell_mv(int32_t *c1, int32_t *c2) {
+/* Per-cell voltages are only usable when both cells report a reading; a zero
+ * on either cell is treated as invalid data (all packs are provisioned the
+ * same way), not as a balanced pack. */
+static bool per_cell_mv(int32_t *c1, int32_t *c2) {
     uint32_t a = s_snap.gauge.cell1_mv;
     uint32_t b = s_snap.gauge.cell2_mv;
 
-    if (a == 0u && b == 0u) {
-        a = s_snap.gauge.batt_mv / 2u;
-        b = a;
-        if (!s_cell_fallback_warned) {
-            s_cell_fallback_warned = true;
-            LOG_WARN("per-cell zero, using batt/2");
-        }
-    }
     *c1 = (int32_t)a;
     *c2 = (int32_t)b;
+    return a != 0u && b != 0u;
 }
 
 /* Charge-current policy: weak cell (s_cell_uv, min cell <= 3.0 V with the
@@ -162,7 +158,9 @@ static uint32_t charge_current_policy(void) {
         return BOARD_CHG_PRECHARGE_CURRENT_MA;
     }
 
-    per_cell_mv(&c1, &c2);
+    if (!per_cell_mv(&c1, &c2)) {
+        return BOARD_CHG_PRECHARGE_CURRENT_MA;
+    }
     cmax = (c1 > c2) ? c1 : c2;
     if (cmax >= (int32_t)BOARD_CHG_TAPER2_CELL_MV) {
         return BOARD_CHG_TAPER2_CURRENT_MA;
@@ -176,8 +174,12 @@ static uint32_t charge_current_policy(void) {
 /* Charging is allowed only when the user preference enables it and no
  * protection condition forbids it. */
 static bool charge_inhibit_now(void) {
+    int32_t c1;
+    int32_t c2;
+
     return !s_user_charge_enabled || !s_snap.data_valid ||
-           s_batt_temp_high || s_batt_temp_low || s_cell_ov;
+           !per_cell_mv(&c1, &c2) || s_batt_temp_high || s_batt_temp_low ||
+           s_cell_ov || s_chg_full;
 }
 
 #if BSP_PROF_ENABLE
@@ -374,6 +376,36 @@ static void charger_done_cb(int status, void *ctx) {
     s_charger_done = true;
 }
 
+/* Charge completion is inferred from a sustained low battery current at CV;
+ * the bq24725 does not terminate on its own. Radio TX makes the gauge current
+ * drop or go negative (battery supplement), so only quiet bursts count. */
+static void charge_termination_update(void) {
+    int32_t c1;
+    int32_t c2;
+    int32_t cmax;
+
+    if (s_chg_full || !s_snap.adapter_present || s_inhibit_desired ||
+        s_cell_ov || s_snap.gauge.curr_ma < 0 || !per_cell_mv(&c1, &c2)) {
+        s_chg_term_count = 0u;
+        return;
+    }
+    cmax = (c1 > c2) ? c1 : c2;
+    if (App_Radio_GetRadioMode() == APP_RADIO_MODE_TX ||
+        cmax < (int32_t)BOARD_CHG_TAPER2_CELL_MV ||
+        (uint32_t)s_snap.gauge.curr_ma >= BOARD_CHG_TERM_CURRENT_MA) {
+        s_chg_term_count = 0u;
+        return;
+    }
+    if (s_chg_term_count < BOARD_CHG_TERM_SAMPLES) {
+        s_chg_term_count++;
+    }
+    if (s_chg_term_count >= BOARD_CHG_TERM_SAMPLES) {
+        s_chg_full = true;
+        s_chg_term_count = 0u;
+        LOG_INFO("charge complete");
+    }
+}
+
 /* Commit a finished burst: any failed word keeps the old cache and counts
  * toward the unknown-data threshold; then (re)decide the charge policy. */
 static void finish_burst(int rc) {
@@ -387,6 +419,11 @@ static void finish_burst(int rc) {
         if (s_fail_streak >= BOARD_PROTECT_I2C_FAIL_MAX) {
             s_snap.data_valid = false;
         }
+    }
+    if (rc == 0) {
+        charge_termination_update();
+    } else {
+        s_chg_term_count = 0u;
     }
 
     /* Inhibit is immediate; only allowing charge waits for stable safe data. */
@@ -640,8 +677,9 @@ static const char *flag_name(uint32_t mask) {
 static void evaluate(void) {
     int32_t  c1;
     int32_t  c2;
-    int32_t  cmax;
-    int32_t  cmin;
+    int32_t  cmax = 0;
+    int32_t  cmin = 0;
+    bool     cells_valid;
     bool     pa_hot_or_fault;
     bool     cell_uv_prev = s_cell_uv;
     uint32_t flags;
@@ -658,13 +696,24 @@ static void evaluate(void) {
                                  BOARD_BATT_TEMP_COLD_MC,
                                  BOARD_BATT_TEMP_COLD_RELEASE_MC);
 
-    per_cell_mv(&c1, &c2);
-    cmax = (c1 > c2) ? c1 : c2;
-    cmin = (c1 < c2) ? c1 : c2;
-    s_cell_ov = latch_high(s_cell_ov, cmax, BOARD_CELL_OV_MV,
-                           BOARD_CELL_OV_RELEASE_MV);
-    s_cell_uv = latch_low(s_cell_uv, cmin, BOARD_CELL_UV_MV,
-                          BOARD_CELL_UV_RELEASE_MV);
+    cells_valid = per_cell_mv(&c1, &c2);
+    if (cells_valid) {
+        s_cell_invalid_warned = false;
+        cmax = (c1 > c2) ? c1 : c2;
+        cmin = (c1 < c2) ? c1 : c2;
+        s_cell_ov = latch_high(s_cell_ov, cmax, BOARD_CELL_OV_MV,
+                               BOARD_CELL_OV_RELEASE_MV);
+        s_cell_uv = latch_low(s_cell_uv, cmin, BOARD_CELL_UV_MV,
+                              BOARD_CELL_UV_RELEASE_MV);
+        if (s_chg_full &&
+            cmax <= (int32_t)BOARD_CHG_RECHARGE_CELL_MV) {
+            s_chg_full = false;
+            LOG_INFO("battery recharge");
+        }
+    } else if (!s_cell_invalid_warned) {
+        s_cell_invalid_warned = true;
+        LOG_WARN("per-cell invalid, charging inhibited");
+    }
     s_pack_low = latch_low(s_pack_low, (int32_t)s_snap.gauge.batt_mv,
                            BOARD_PACK_LOW_MV, BOARD_PACK_LOW_RELEASE_MV);
     s_soc_low = latch_low(s_soc_low, (int32_t)s_snap.gauge.soc_d_pct,

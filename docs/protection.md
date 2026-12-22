@@ -11,7 +11,7 @@ and how a condition clears.
 flowchart TD
     S["Periodic sample:<br/>gauge, charger, ADC"] --> E["Evaluate thresholds<br/>with hysteresis"]
     E --> C{"Any condition tripped?"}
-    C -->|"temp / cell / pack / SOC / DC low / unknown data"| CH["Inhibit charging"]
+    C -->|"temp / cell / pack / SOC / DC low / invalid or unknown data"| CH["Inhibit charging"]
     C -->|"PA over-temperature / invalid NTC"| TX["Inhibit TX (latched)"]
     C -->|"VSWR / reflected power"| RX["Force RX + ALC gain clamp"]
     CH --> A["Combine actions"]
@@ -64,7 +64,10 @@ temperature returns past its release point.
 
 The low-battery warning arms the auto-off countdown (below). The voltage and SOC
 conditions cannot be fully trusted when the fuel gauge is absent or unreadable,
-in which case the data is reported as invalid and charging is inhibited.
+in which case the data is reported as invalid and charging is inhibited. A
+per-cell reading of zero is likewise treated as invalid rather than as a
+balanced pack, because all packs use the same cell wiring; an invalid per-cell
+reading is not used to drive the cell thresholds.
 
 ## PA temperature
 
@@ -99,9 +102,17 @@ itself also reports adapter presence.
 Charging is enabled by default and can be turned off by the user (a stored
 preference). The user preference can only remove the firmware's permission; it
 never overrides a protection trip. The charger uses a low precharge current for a
-weak cell and tapers the current as the maximum cell voltage approaches full. It
-also has its own SMBus watchdog, so charging auto-suspends if the firmware stops
-refreshing it.
+weak cell and tapers the current as the maximum cell voltage approaches full.
+The charge-voltage cap is set to the standard Li-ion end-of-charge level, below
+the pack's high-voltage cell rating, to extend cycle life.
+
+The charger itself does not terminate a charge. The firmware detects completion
+by a sustained low charge current at the voltage cap while the radio is not
+transmitting, then inhibits charging until the strongest cell falls to the
+recharge threshold. Transmit bursts are excluded because the system can draw
+from the pack while the adapter is connected, which masks the charge current.
+The charger also has its own SMBus watchdog, so charging auto-suspends if the
+firmware stops refreshing it.
 
 ## Portable power and shutdown
 
@@ -122,6 +133,7 @@ main loop, so it stays reachable even if the main loop is busy.
 |---|---|---|
 | Battery too hot / too cold / too low | Inhibit charging | Temperature returns past release |
 | Per-cell over-voltage | Inhibit charging | Cell falls below release |
+| Charge complete (low current at CV) | Inhibit charging | Strongest cell falls below recharge threshold |
 | Per-cell / pack under-voltage | Precharge, warn | Voltage recovers |
 | Low state of charge | Warn, arm auto-off | SOC recovers |
 | PA over-temperature | Inhibit TX (latched) | Valid reading at/below release |
@@ -132,6 +144,6 @@ main loop, so it stays reachable even if the main loop is busy.
 | Codec I2S error or block stall | Kill RF and reset | Reset |
 | Bias update during driven TX | Refused, no calibration or DAC change | RX or calibration TX |
 | External DC too low | Inhibit charging | Input voltage recovers |
-| Sensor data unknown | Inhibit charging | Valid reading returns |
+| Sensor data unknown or invalid per-cell | Inhibit charging | Valid reading returns |
 | Power button long press | Power-off | — |
 | Host idle / low battery | Auto-off countdown | Host frame or battery recovers |

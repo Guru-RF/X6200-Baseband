@@ -12,7 +12,8 @@
  * tick. From then on the tick starts a non-blocking burst every
  * BOARD_PROTECT_SAMPLE_DIV ticks (gauge/charger over the async I2C2 path) and
  * compares thresholds every tick against the cached snapshot. Charge is
- * inhibited (and TX cut) on any trip; unknown I2C data also inhibits charge.
+ * inhibited (and TX cut) on any trip; unknown I2C data, invalid per-cell
+ * readings and completed charge also inhibit it.
  * The snapshot is the only read-only view other modules may take.
  */
 

@@ -98,9 +98,16 @@
  * the UV threshold pair BOARD_CELL_UV_MV / _RELEASE_MV through the s_cell_uv
  * latch), then CV taper by max per-cell voltage. The precharge current is the
  * bq24725 minimum step.
+ *
+ * Charge termination is current-based at CV: the bq24725 has no autonomous
+ * termination, so a sustained low current with quiet radio latches completion
+ * and recharge waits until the strongest cell falls to the recharge threshold.
  */
 #define BOARD_CHG_PRECHARGE_CURRENT_MA   128u
 #define BOARD_CHG_TAPER1_CURRENT_MA      256u
 #define BOARD_CHG_TAPER2_CURRENT_MA      128u
 #define BOARD_CHG_TAPER1_CELL_MV         4150u
 #define BOARD_CHG_TAPER2_CELL_MV         4200u
+#define BOARD_CHG_TERM_CURRENT_MA        64u
+#define BOARD_CHG_RECHARGE_CELL_MV       4100u
+#define BOARD_CHG_TERM_SAMPLES           20u
