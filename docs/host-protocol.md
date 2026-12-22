@@ -164,7 +164,7 @@ It lives outside the base ranges so the two never collide.
 
 | Range | Contents |
 |---|---|
-| `0x4000..0x4007` | magic string `R2RFE_FW`, opens the page |
+| `0x4000..0x4007` | magic string `R2RFE_FW` (8 bytes), opens the page |
 | `0x4008..0x4013` | read-only info block, readable with the page closed |
 | `0x4100..0x41FF` | command block, one 32-bit word per command at `index*4` |
 
@@ -192,17 +192,28 @@ Current extended-page commands:
 | `0x410C` | stream framing: 0 = default, 1 = custom (host audio stream) |
 | `0x4110` | host audio routes: bit mask of `DEMOD`/`PLAY`/`MIC`/`TXIN` |
 | `0x4114` | demod stream tap: 0 = raw demodulated audio (before the voice blocks), 1 = processed audio (after the voice blocks) |
-| `0x4118` | telemetry profile: 0 = OEM packet (default), 1 = new packet; the new packet also selects the custom stream framing |
+| `0x4118` | telemetry profile: 0 = OEM packet (default), 1 = new packet; profile 1 requires custom stream framing |
 | `0x411C` | AGC: bits 0..7 = noise threshold delta in dB (0..50, clamped); the remaining bits are reserved for future AGC settings |
 
 The TX filter is valid for `50..5900 Hz` edges with at least `50 Hz` between them.
 An invalid word, and the `0xFFFFFFFF` "not sent" sentinel, is ignored and the
-previous setting stays. The CW peak Q is clamped to its valid range. These
-values are not persisted: the host sends them again after each boot.
+previous setting stays; a sentinel word is not stored. The CW peak Q is clamped
+to its valid range. These values are not persisted: the host sends them again
+after each boot.
 
-The page is closed until the magic string is written: until the eight bytes of
-`0x4000..0x4007` match, every command word is ignored. Extended command words
-follow the same aligned whole-word write rule as the base command block.
+The stream framing and telemetry profile form a pair: profile 1 requires custom
+framing. Both words may be written in one transaction, in which case the pair is
+applied together. If only an invalid pair is requested (profile 1 with default
+framing), it is held and the previous working setting stays in effect until a
+valid companion word arrives: after profile 1, write custom framing; after
+switching back to profile 0, default framing can be requested again. Returning
+to profile 0 does not change the stream framing by itself. A host can tell which
+telemetry packet format is active from the packets it receives.
+
+The page opens as soon as the eight-byte magic matches `0x4000..0x4007` and stays
+open; partial magic writes are rejected. Command words written while the page is
+closed are ignored and not remembered. Extended command words follow the same
+aligned whole-word write rule as the base command block.
 
 TX power in the base command block is expressed in tenths of a watt; zero maps
 to the smallest supported power step, so zero-watt transmission is not a mode.
