@@ -25,7 +25,8 @@ _Static_assert(offsetof(DrvNvramCalib, bias_final) ==
 
 static uint8_t s_settings[DRV_NVRAM_SETTINGS_LEN] BSP_RAM_D1_BSS;
 static DrvNvramCalib s_calib BSP_RAM_D1_BSS;
-/* Written from the host-link main-loop task, read from the TIM6 power-off ISR. */
+/* Written from the host-link main-loop task, read from the main-loop
+ * power-off phase. */
 static volatile bool s_charge_enabled = true;
 
 const DrvNvramCalib *App_Nvram_Calib(void) {

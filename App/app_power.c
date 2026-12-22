@@ -6,10 +6,12 @@
 #include "app_nvram.h"
 #include "app_protect.h"
 #include "app_radio.h"
+#include "app_scheduler.h"
 #include "board_config.h"
 #include "bsp_board.h"
 #include "bsp_boot.h"
 #include "bsp_i2c_bus.h"
+#include "bsp_irq.h"
 #include "bsp_log.h"
 #include "drv_charger.h"
 #include "drv_gauge.h"
@@ -18,16 +20,22 @@
 #define LOG_TAG "app.power"
 
 #define APP_POWER_TICK_MS 10u
+/* Bound on how long the main loop may take to pick up the phase 0 event
+ * before the TIM6 tick performs the shutdown without the NVRAM save. */
+#define APP_POWER_OFF_FALLBACK_MS 1000u
 
 typedef enum {
     APP_POWER_PHASE_RUN = 0,
+    APP_POWER_PHASE_PENDING,
+    APP_POWER_PHASE_PHASE0,
     APP_POWER_PHASE_SETTLE
 } AppPowerPhase;
 
-static AppPowerPhase    s_phase;
-static volatile bool    s_off_request;
-static uint32_t         s_settle_ticks;
-static uint32_t         s_key_low_ms;
+static volatile AppPowerPhase s_phase;
+static volatile bool          s_off_request;
+static volatile uint32_t      s_settle_ticks;
+static uint32_t               s_pending_ticks;
+static uint32_t               s_key_low_ms;
 /* Written from the I2C host-link ISR (App_Power_NotifyHostFrame), read from the
  * TIM6 tick: volatile so the tick observes the reset promptly. */
 static volatile uint32_t s_host_idle_ms;
@@ -35,11 +43,11 @@ static uint32_t         s_sec_div;
 static uint16_t         s_grace_s = BOARD_AUTO_OFF_GRACE_S;
 static uint16_t         s_countdown_s = BOARD_AUTO_OFF_COUNTDOWN_S;
 
-/* Phase 0: one-shot safe-off steps, run from the TIM6 tick. The periodic path
- * hands I2C2 to this sequence first (Bsp_I2c2_Abort); transfer timeouts are
- * bounded so a stuck bus cannot stall the shutdown, while the main loop keeps
- * logging and kicking the IWDG. */
-static void poweroff_phase0(void) {
+/* Phase 0: one-shot safe-off steps, normally run in the main loop from the
+ * power event; the TIM6 timeout fallback passes save_nvram=false because the
+ * EEPROM write must not run from the ISR. I2C2 is aborted first and transfer
+ * timeouts are bounded so a stuck bus cannot stall the shutdown. */
+static void poweroff_phase0(bool save_nvram) {
     int rc;
 
     /* Silence RF before any blocking rail step; the later OFF switch only
@@ -54,17 +62,37 @@ static void poweroff_phase0(void) {
     if (rc != 0) {
         LOG_ERROR("gauge shutdown failed (%d)", rc);
     }
-    /* Persist the charger on/off preference for the bootloader charge loop
-     * (NVPARAM at EEPROM 0x2000). Deliberate exception to the "no EEPROM write
-     * from an ISR" rule: this runs once during power-off, where the ~10 ms
-     * blocking write is acceptable and the rail is still up. */
-    rc = App_Nvram_ChargeSave();
-    if (rc != 0) {
-        LOG_ERROR("nvparam save failed (%d)", rc);
+    if (save_nvram) {
+        /* Persist the charger on/off preference for the bootloader charge
+         * loop (NVPARAM at EEPROM 0x2000). */
+        rc = App_Nvram_ChargeSave();
+        if (rc != 0) {
+            LOG_ERROR("nvparam save failed (%d)", rc);
+        }
     }
     (void)App_Radio_SetRadioMode(APP_RADIO_MODE_OFF);
     Bsp_Log_Flush();
     Drv_Pmic_DropOutputs();
+}
+
+static void power_event(void) {
+    uint32_t basepri = Bsp_Irq_SaveLow();
+    bool     run = (s_phase == APP_POWER_PHASE_PENDING);
+
+    if (run) {
+        s_phase = APP_POWER_PHASE_PHASE0;
+    }
+    Bsp_Irq_RestoreLow(basepri);
+    if (!run) {
+        return;
+    }
+
+    poweroff_phase0(true);
+
+    basepri = Bsp_Irq_SaveLow();
+    s_settle_ticks = BOARD_POWER_OFF_SETTLE_MS / APP_POWER_TICK_MS;
+    s_phase = APP_POWER_PHASE_SETTLE;
+    Bsp_Irq_RestoreLow(basepri);
 }
 
 /* Phase 2: final cut, no return. */
@@ -99,16 +127,28 @@ static void auto_off_tick(void) {
 
 void App_Power_Tick(void) {
     if (s_off_request) {
+        uint32_t basepri = Bsp_Irq_SaveLow();
+        bool     started = false;
+
         s_off_request = false;
-        LOG_INFO("off requested");
-        poweroff_phase0();
-        s_settle_ticks = BOARD_POWER_OFF_SETTLE_MS / APP_POWER_TICK_MS;
-        s_phase = APP_POWER_PHASE_SETTLE;
+        if (s_phase == APP_POWER_PHASE_RUN) {
+            s_phase = APP_POWER_PHASE_PENDING;
+            s_pending_ticks = 0u;
+            started = true;
+        }
+        Bsp_Irq_RestoreLow(basepri);
+
+        if (started) {
+            LOG_INFO("off requested");
+            App_Radio_EmergencyTxOff();
+            Bsp_I2c2_Abort();
+            App_Scheduler_Notify(APP_SCHED_EV_POWER);
+        }
     }
 
     switch (s_phase) {
     case APP_POWER_PHASE_RUN:
-        /* Power button held > 5 s = emergency off. */
+        /* Power button long press = emergency off. */
         if (Bsp_Board_IsPowerButtonPressed()) {
             s_key_low_ms += APP_POWER_TICK_MS;
             if (s_key_low_ms >= BOARD_POWER_KEY_OFF_MS) {
@@ -129,6 +169,28 @@ void App_Power_Tick(void) {
             auto_off_tick();
         }
         break;
+    case APP_POWER_PHASE_PENDING:
+        s_pending_ticks++;
+        if (s_pending_ticks >= APP_POWER_OFF_FALLBACK_MS / APP_POWER_TICK_MS) {
+            uint32_t basepri = Bsp_Irq_SaveLow();
+            bool     fallback = (s_phase == APP_POWER_PHASE_PENDING);
+
+            if (fallback) {
+                s_phase = APP_POWER_PHASE_PHASE0;
+            }
+            Bsp_Irq_RestoreLow(basepri);
+            if (fallback) {
+                LOG_WARN("power-off fallback, main loop did not run phase 0");
+                poweroff_phase0(false);
+                basepri = Bsp_Irq_SaveLow();
+                s_settle_ticks = BOARD_POWER_OFF_SETTLE_MS / APP_POWER_TICK_MS;
+                s_phase = APP_POWER_PHASE_SETTLE;
+                Bsp_Irq_RestoreLow(basepri);
+            }
+        }
+        break;
+    case APP_POWER_PHASE_PHASE0:
+        break;
     case APP_POWER_PHASE_SETTLE:
         if (s_settle_ticks > 0u) {
             s_settle_ticks--;
@@ -142,10 +204,12 @@ void App_Power_Tick(void) {
 }
 
 void App_PowerOff_Request(void) {
-    if (s_phase != APP_POWER_PHASE_RUN) {
-        return;
+    uint32_t basepri = Bsp_Irq_SaveLow();
+
+    if (s_phase == APP_POWER_PHASE_RUN) {
+        s_off_request = true;
     }
-    s_off_request = true;
+    Bsp_Irq_RestoreLow(basepri);
 }
 
 void App_Power_NotifyHostFrame(void) {
@@ -162,6 +226,10 @@ bool App_Power_IsAutoOffActive(void) {
     }
     return s_host_idle_ms >= BOARD_AUTO_OFF_IDLE_MS ||
            App_Protect_IsBattWarning();
+}
+
+bool App_Power_IsShuttingDown(void) {
+    return s_phase != APP_POWER_PHASE_RUN;
 }
 
 int App_Power_Init(void) {
@@ -206,6 +274,9 @@ int App_Power_Init(void) {
     }
 
     Bsp_Boot_SetPreHandoffHook(Drv_Pmic_DropOutputs);
+    if (App_Scheduler_AddEvent(power_event, APP_SCHED_EV_POWER) != 0) {
+        LOG_ERROR("power event add failed");
+    }
     s_phase = APP_POWER_PHASE_RUN;
     return 0;
 }

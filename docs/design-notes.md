@@ -428,15 +428,19 @@ the trip.
 
 ## Power, watchdog and persistence
 
-### Power-off runs from the tick, not the main loop
+### Power-off timing stays in the tick; blocking phase 0 runs in the main loop
 Context: the main loop can be busy or stuck, but power-off must always be
-reachable.
-Decision: the power-button scan, the auto-off countdown and the power-off
-sequence itself run in the periodic tick (`App/app_power.h`); any context can
-request power-off with a one-shot call.
-Why: a safety-critical action must not depend on the health of the main loop.
-Consequence: put shutdown paths in the tick; a request is a flag and the sequence
-runs there.
+reachable; blocking I2C1 EEPROM writes must not run from an ISR or preempt a
+main-loop I2C1 transfer.
+Decision: the power-button scan, the auto-off countdown and the shutdown timing
+run in the periodic tick (`App/app_power.h`); the tick requests a scheduler
+event for phase 0 and falls back to a shutdown that skips the EEPROM save if the
+main loop does not run it in time. Any context can request power-off with a
+one-shot call.
+Why: a safety-critical action must not depend on the health of the main loop,
+and the EEPROM shares I2C1 with main-loop users.
+Consequence: keep shutdown timing in the tick; blocking bus work belongs to the
+main-loop event, never to the tick path.
 
 ### The application never owns what an earlier stage configured
 Context: the bootloader configures some peripherals before jumping to the

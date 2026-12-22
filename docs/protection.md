@@ -124,8 +124,13 @@ firmware stops refreshing it.
   charging, silences the PA, saves the charger preference, puts the battery gauge
   to sleep, and finally drops the power holds and resets.
 
-The power-off sequence runs from the periodic protection tick rather than the
-main loop, so it stays reachable even if the main loop is busy.
+The button scan, the auto-off countdown and the shutdown timing stay in the
+periodic protection tick, so power-off remains reachable when the main loop is
+busy or stuck. The blocking shutdown phase, including the EEPROM save, runs as a
+main-loop scheduler event; if the main loop does not run it in time, the tick
+falls back to a shutdown that skips the EEPROM save. A calibration save that is
+already in progress finishes before the shutdown phase runs, and no new save is
+started once power-off has been requested.
 
 ## Summary
 

@@ -870,6 +870,12 @@ static void evaluate(void) {
 
 static void protect_tick(void *ctx) {
     (void)ctx;
+    /* Shutdown owns the buses; the tick only advances the power-off timing so
+     * no new sensor transfer competes with the main-loop phase 0. */
+    if (App_Power_IsShuttingDown()) {
+        App_Power_Tick();
+        return;
+    }
     s_tick++;
     if ((s_tick % BOARD_PROTECT_SAMPLE_DIV) == 0u) {
         s_sample_pending = true;

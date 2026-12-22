@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "app_nvram.h"
+#include "app_power.h"
 #include "app_scheduler.h"
 #include "app_stream.h"
 #include "bsp_irq.h"
@@ -35,6 +36,10 @@ int App_HostCmd_Init(void) {
 }
 
 int App_HostCmd_CalibSave(void) {
+    if (App_Power_IsShuttingDown()) {
+        LOG_WARN("calib save refused while shutting down");
+        return -1;
+    }
     /* Host writes update the shadow from the I2C ISR; snapshot it under the
      * same lock so the EEPROM image is a coherent block. */
     DrvNvramCalib snap;

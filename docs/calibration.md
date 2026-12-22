@@ -126,4 +126,6 @@ second. `p` prints the current window, `r` resets it and `q` leaves the mode.
   persisted through the host's calibration save path.
 - Host-provided ATU network changes and ATU on/off switches are performed under
   a TX mute hold when keyed; emergency RF kill always bypasses that hold.
-- Saving writes to the board EEPROM. Do not power off in the middle of a save.
+- Saving writes to the board EEPROM. A save that is already running completes
+  before the power-off sequence continues, and a new save is refused once
+  power-off has been requested.
