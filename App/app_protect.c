@@ -117,6 +117,7 @@ static uint8_t                s_job_ticks;
 static AppProtectApplyStep    s_apply_plan[4];
 static uint8_t                s_apply_n;
 static uint8_t                s_apply_idx;
+static bool                   s_apply_option_inhibit;
 
 static bool latch_high(bool state, int32_t value, int32_t trip,
                        int32_t release) {
@@ -226,11 +227,37 @@ static void apply_finish(void) {
 
 static void apply_step(void);
 
+/* A failed step aborts the rest of the plan; when charging must stay
+ * inhibited, retry only the inhibit write instead of continuing a stale
+ * sequence. */
+static void apply_failed(bool option_step) {
+    if (!option_step && s_inhibit_desired) {
+        s_apply_plan[0] = APP_PROTECT_APPLY_OPTION;
+        s_apply_n       = 1u;
+        s_apply_idx     = 0u;
+        apply_step();
+        return;
+    }
+    apply_finish();
+}
+
 static void apply_write_done(int status, void *ctx) {
+    AppProtectApplyStep step = s_apply_plan[s_apply_idx];
+
     (void)ctx;
-    if (s_apply_plan[s_apply_idx] == APP_PROTECT_APPLY_OPTION && status == 0) {
-        s_inhibit_written = s_inhibit_desired ? APP_PROTECT_CHARGE_INHIBITED
-                                              : APP_PROTECT_CHARGE_ALLOWED;
+    if (step == APP_PROTECT_APPLY_OPTION) {
+        if (status == 0) {
+            s_inhibit_written = s_apply_option_inhibit
+                                ? APP_PROTECT_CHARGE_INHIBITED
+                                : APP_PROTECT_CHARGE_ALLOWED;
+        }
+        if (s_apply_option_inhibit != s_inhibit_desired) {
+            apply_request();
+        }
+    }
+    if (status != 0) {
+        apply_failed(step == APP_PROTECT_APPLY_OPTION);
+        return;
     }
     s_apply_idx++;
     if (s_apply_idx < s_apply_n) {
@@ -257,12 +284,13 @@ static void apply_step(void) {
         break;
     case APP_PROTECT_APPLY_OPTION:
     default:
-        rc = Drv_Charger_StartSetChargeInhibit(s_inhibit_desired,
+        s_apply_option_inhibit = s_inhibit_desired;
+        rc = Drv_Charger_StartSetChargeInhibit(s_apply_option_inhibit,
                                                apply_write_done, 0);
         break;
     }
     if (rc != 0) {
-        apply_finish();
+        apply_failed(s_apply_plan[s_apply_idx] == APP_PROTECT_APPLY_OPTION);
     }
 }
 
@@ -485,6 +513,10 @@ static void service_io(void) {
         s_gauge_done = false;
         s_charger_done = false;
         s_apply_done = false;
+        if (s_job == APP_PROTECT_JOB_APPLY) {
+            s_apply_n   = 0u;
+            s_apply_idx = 0u;
+        }
         if (s_job == APP_PROTECT_JOB_GAUGE || s_job == APP_PROTECT_JOB_CHARGER) {
             finish_burst(-1);
         }
