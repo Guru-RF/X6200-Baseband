@@ -5,9 +5,13 @@
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
+#include "bsp_time.h"
 #include "drv_nvram.h"
 
 #define LOG_TAG "app.nvram"
+
+#define APP_NVRAM_READ_TRIES    3u
+#define APP_NVRAM_READ_RETRY_MS 20u
 
 /* The host bias command updates both fields in one four-byte write. */
 _Static_assert(offsetof(DrvNvramCalib, bias_final) ==
@@ -93,8 +97,15 @@ const DrvFpgaCalib *App_Nvram_FpgaCalib(void) {
 
 int App_Nvram_Init(void) {
     int first_rc = 0;
+    int rc = 0;
 
-    int rc = Drv_Nvram_SettingsRead(s_settings);
+    for (uint32_t attempt = 0u; attempt < APP_NVRAM_READ_TRIES; ++attempt) {
+        rc = Drv_Nvram_SettingsRead(s_settings);
+        if (rc == 0 || attempt + 1u == APP_NVRAM_READ_TRIES) {
+            break;
+        }
+        Bsp_Time_DelayMs(APP_NVRAM_READ_RETRY_MS);
+    }
     if (rc == 0) {
         LOG_INFO("settings ok");
     } else {
@@ -102,7 +113,13 @@ int App_Nvram_Init(void) {
         first_rc = rc;
     }
 
-    rc = Drv_Nvram_CalibRead(&s_calib);
+    for (uint32_t attempt = 0u; attempt < APP_NVRAM_READ_TRIES; ++attempt) {
+        rc = Drv_Nvram_CalibRead(&s_calib);
+        if (rc == 0 || attempt + 1u == APP_NVRAM_READ_TRIES) {
+            break;
+        }
+        Bsp_Time_DelayMs(APP_NVRAM_READ_RETRY_MS);
+    }
     if (rc == 0) {
         if (s_calib.bias_drive == 0xFFFFu) {
             s_calib.bias_drive = 0u;
@@ -121,6 +138,7 @@ int App_Nvram_Init(void) {
             first_rc = rc;
         }
     } else {
+        s_calib = (DrvNvramCalib){ 0 };
         LOG_ERROR("calib read error %d", rc);
         if (first_rc == 0) {
             first_rc = rc;
@@ -128,7 +146,13 @@ int App_Nvram_Init(void) {
     }
 
     DrvNvramNvparam rec;
-    rc = Drv_Nvram_NvparamRead(&rec);
+    for (uint32_t attempt = 0u; attempt < APP_NVRAM_READ_TRIES; ++attempt) {
+        rc = Drv_Nvram_NvparamRead(&rec);
+        if (rc == 0 || attempt + 1u == APP_NVRAM_READ_TRIES) {
+            break;
+        }
+        Bsp_Time_DelayMs(APP_NVRAM_READ_RETRY_MS);
+    }
     if (rc == 0) {
         s_charge_enabled = rec.chge != DRV_NVRAM_NVPARAM_CHGE_DISABLED;
         LOG_INFO("nvparam chge=%u", (unsigned)rec.chge);
