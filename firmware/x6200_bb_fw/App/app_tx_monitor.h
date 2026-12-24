@@ -35,8 +35,9 @@ void App_TxMonitor_NotifyTxStart(void);
 /*
  * Per-band meter correction. The tandem-match detector response droops with
  * frequency, so the raw reading under-reports the true power on the high bands.
- * The factor scales the measured forward and reflected power back (identical
- * arms assumed). It is 1.0 before the first band is selected.
+ * The table is in voltage-domain dB; the factor scales the measured forward and
+ * reflected detector voltages before squaring them into power (identical arms
+ * assumed). It is 1.0 before the first band is selected.
  */
 /* Select the active correction slot for a TX calibration band. Out-of-range
  * indexes are ignored. */

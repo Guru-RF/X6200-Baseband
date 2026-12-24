@@ -23,6 +23,10 @@
  * byte [2]. This module owns the single portable implementation (Drv_Nvram_Crc8)
  * used by both the read and save paths; the hardware CRC block is not used.
  *
+ * Drv_Nvram_CalibSave() accepts only a block whose markers are already valid;
+ * the markers are cleared while the body is written and restored last so an
+ * interrupted save leaves the block invalid instead of partially updated.
+ *
  * Return codes: 0 success; negative error codes below. Call only from
  * housekeeping context (the save paths block on the EEPROM write cycle).
  */

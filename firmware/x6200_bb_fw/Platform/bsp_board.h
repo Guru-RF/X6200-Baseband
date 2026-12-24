@@ -35,6 +35,13 @@ void Bsp_Board_ConnectRxADC(bool on);
 /* Set input/output relay to TX */
 void Bsp_Board_SetTxRelay(bool on);
 
+/* Force PA power, bias enable, T/R relays and ACC TRX to the safe RX/off
+ * state using direct GPIO writes; safe from ISR and fault context. */
+void Bsp_Board_RfKill(void);
+
+/* Kill RF and reset the MCU. Used from fault handlers and Error_Handler. */
+void Bsp_Board_FaultReset(void) __attribute__((noreturn));
+
 /* Final power cut: disable interrupts, drop LINUX_POWER/POWER_HOLD and the
  * status LEDs, then reset the MCU. Never returns. */
 void Bsp_Board_FinalPowerCut(void) __attribute__((noreturn));

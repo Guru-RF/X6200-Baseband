@@ -8,8 +8,9 @@
  * Coverage:
  *   1. CRC-8 check vectors;
  *   2. NVPARAM record format, validation and corruption handling;
- *   3. calibration save chunking (8 transactions, 7x64 + 59);
- *   4. region boundaries and out-of-range access.
+ *   3. calibration save: marker invalidation, body chunking and marker restore;
+ *   4. calibration/settings read errors leave the destination untouched;
+ *   5. region boundaries and out-of-range access.
  */
 
 #include <stdio.h>
@@ -26,10 +27,12 @@ static uint8_t s_mem[MEM_SIZE];
 typedef struct {
     uint16_t addr;
     size_t   len;
+    uint8_t  data[4];
 } WriteRec;
 
 static WriteRec s_journal[64];
 static size_t   s_journal_count;
+static int      s_read_error;
 
 int Bsp_I2c_WriteTimeout(BspI2cBus bus, uint8_t addr, const uint8_t *data,
                          size_t len, uint32_t timeout_ms) {
@@ -44,8 +47,13 @@ int Bsp_I2c_WriteTimeout(BspI2cBus bus, uint8_t addr, const uint8_t *data,
     }
     memcpy(&s_mem[a], &data[2], n);
     if (s_journal_count < sizeof(s_journal) / sizeof(s_journal[0])) {
-        s_journal[s_journal_count].addr = a;
-        s_journal[s_journal_count].len = n;
+        WriteRec *rec = &s_journal[s_journal_count];
+        rec->addr = a;
+        rec->len = n;
+        memset(rec->data, 0, sizeof(rec->data));
+        for (size_t i = 0; i < n && i < sizeof(rec->data); ++i) {
+            rec->data[i] = data[2 + i];
+        }
         s_journal_count++;
     }
     return 0;
@@ -61,6 +69,10 @@ int Bsp_I2c_WriteReadTimeout(BspI2cBus bus, uint8_t addr, const uint8_t *tx,
     const uint16_t a = (uint16_t)((tx[0] << 8) | tx[1]);
     if ((size_t)a + rx_len > MEM_SIZE) {
         return -3;
+    }
+    if (s_read_error != 0) {
+        memset(rx, 0xA5, rx_len);
+        return s_read_error;
     }
     memcpy(rx, &s_mem[a], rx_len);
     return 0;
@@ -85,6 +97,7 @@ static void check(int cond, const char *what) {
 static void reset_mem(void) {
     memset(s_mem, 0, sizeof(s_mem));
     s_journal_count = 0;
+    s_read_error = 0;
 }
 
 static void test_crc8_vectors(void) {
@@ -144,15 +157,25 @@ static void test_calib_chunking(void) {
 
     check(Drv_Nvram_CalibSave(&calib) == 0, "calib save");
 
-    check(s_journal_count == 8, "calib save = 8 transactions");
-    static const uint16_t expect_addr[8] = {
-        0x1000, 0x1040, 0x1080, 0x10c0, 0x1100, 0x1140, 0x1180, 0x11c0
+    check(s_journal_count == 10, "calib save = 10 transactions");
+    static const uint16_t expect_addr[10] = {
+        0x11f9, 0x1000, 0x1040, 0x1080, 0x10c0,
+        0x1100, 0x1140, 0x1180, 0x11c0, 0x11f9
     };
-    static const size_t expect_len[8] = { 64, 64, 64, 64, 64, 64, 64, 59 };
-    for (size_t i = 0; i < 8 && i < s_journal_count; ++i) {
+    static const size_t expect_len[10] = {
+        2, 64, 64, 64, 64, 64, 64, 64, 57, 2
+    };
+    for (size_t i = 0; i < 10 && i < s_journal_count; ++i) {
         check(s_journal[i].addr == expect_addr[i], "calib chunk address");
         check(s_journal[i].len == expect_len[i], "calib chunk length");
     }
+
+    check(s_journal[0].data[0] != DRV_NVRAM_CALIB_MARK &&
+              s_journal[0].data[1] != DRV_NVRAM_CALIB_MARK,
+          "calib markers invalidated first");
+    check(s_journal[9].data[0] == DRV_NVRAM_CALIB_MARK &&
+              s_journal[9].data[1] == DRV_NVRAM_CALIB_MARK,
+          "calib markers restored last");
 
     for (size_t i = 0; i < s_journal_count; ++i) {
         check(s_journal[i].addr >= DRV_NVRAM_CALIB_OFFSET &&
@@ -165,6 +188,31 @@ static void test_calib_chunking(void) {
               DRV_NVRAM_CALIB_MARK,
           "calib marker 'd' written");
     check(calib.version_marker == DRV_NVRAM_CALIB_MARK, "source marker untouched");
+
+    DrvNvramCalib readback;
+    for (size_t i = 0; i < sizeof(readback); ++i) {
+        ((uint8_t *)&readback)[i] = 0u;
+    }
+    check(Drv_Nvram_CalibRead(&readback) == 0, "calib read after save");
+    check(memcmp(&calib, &readback, sizeof(calib)) == 0,
+          "calib image preserved through save");
+}
+
+static void test_calib_save_rejects_invalid_markers(void) {
+    reset_mem();
+
+    DrvNvramCalib calib;
+    memset(&calib, 0x5a, sizeof(calib));
+    calib.version_marker = 0u;
+    calib.version = 0u;
+
+    check(Drv_Nvram_CalibSave(&calib) == DRV_NVRAM_ERR_MARKER,
+          "calib save rejects invalid markers");
+    check(s_journal_count == 0, "rejected calib save writes nothing");
+    for (size_t i = 0; i < sizeof(calib); ++i) {
+        check(s_mem[DRV_NVRAM_CALIB_OFFSET + i] == 0u,
+              "rejected calib save leaves memory untouched");
+    }
 }
 
 static void test_calib_read(void) {
@@ -197,6 +245,38 @@ static void test_calib_read(void) {
     s_mem[DRV_NVRAM_CALIB_OFFSET + DRV_NVRAM_CALIB_VER_OFFSET] =
         DRV_NVRAM_CALIB_MARK;
     check(Drv_Nvram_CalibRead(&readback) == 0, "calib read valid after restore");
+
+    memset(&readback, 0x5a, sizeof(readback));
+    s_read_error = -2;
+    check(Drv_Nvram_CalibRead(&readback) == DRV_NVRAM_ERR_BUS,
+          "calib read bus error");
+    for (size_t i = 0; i < sizeof(readback); ++i) {
+        check(((const uint8_t *)&readback)[i] == 0x5au,
+              "failed calib read leaves destination untouched");
+    }
+}
+
+static void test_settings_read_atomic(void) {
+    reset_mem();
+
+    static uint8_t buf[DRV_NVRAM_SETTINGS_LEN];
+    memset(buf, 0x5a, sizeof(buf));
+    s_read_error = -2;
+    check(Drv_Nvram_SettingsRead(buf) == DRV_NVRAM_ERR_BUS,
+          "settings read bus error");
+    for (size_t i = 0; i < sizeof(buf); ++i) {
+        check(buf[i] == 0x5au,
+              "failed settings read leaves destination untouched");
+    }
+
+    for (size_t i = 0; i < sizeof(buf); ++i) {
+        s_mem[DRV_NVRAM_SETTINGS_OFFSET + i] = (uint8_t)i;
+    }
+    s_read_error = 0;
+    check(Drv_Nvram_SettingsRead(buf) == 0, "settings read ok");
+    for (size_t i = 0; i < sizeof(buf); ++i) {
+        check(buf[i] == (uint8_t)i, "settings read copies region");
+    }
 }
 
 static void test_bounds(void) {
@@ -218,7 +298,9 @@ int main(void) {
     test_crc8_vectors();
     test_nvparam();
     test_calib_chunking();
+    test_calib_save_rejects_invalid_markers();
     test_calib_read();
+    test_settings_read_atomic();
     test_bounds();
 
     if (s_failures != 0) {

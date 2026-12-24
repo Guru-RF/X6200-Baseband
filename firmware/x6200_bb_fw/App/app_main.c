@@ -25,6 +25,7 @@
 #include "app_telemetry.h"
 #include "app_tx_monitor.h"
 #include "bsp_board.h"
+#include "bsp_boot.h"
 #include "bsp_init.h"
 #include "bsp_log.h"
 #include "bsp_time.h"
@@ -51,6 +52,7 @@ static void app_init(void) {
 
     Bsp_Init();
     Bsp_Log_Init();
+    Bsp_Boot_LogResetCause();
     LOG_INFO("x6200_bb_fw boot " BOARD_FW_VERSION);
     /* Lit from boot until the host brings the radio up: a steady green marks the
      * firmware as alive while it initializes. */

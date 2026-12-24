@@ -3,8 +3,10 @@
 #include <string.h>
 
 #include "app_nvram.h"
+#include "app_power.h"
 #include "app_scheduler.h"
 #include "app_stream.h"
+#include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_uart.h"
 #include "drv_nvram.h"
@@ -34,8 +36,23 @@ int App_HostCmd_Init(void) {
 }
 
 int App_HostCmd_CalibSave(void) {
-    /* Host command 0x8005: persist the calibration block to the EEPROM. */
-    return Drv_Nvram_CalibSave(App_Nvram_Calib());
+    if (App_Power_IsShuttingDown()) {
+        LOG_WARN("calib save refused while shutting down");
+        return -1;
+    }
+    /* Host writes update the shadow from the I2C ISR; snapshot it under the
+     * same lock so the EEPROM image is a coherent block. */
+    DrvNvramCalib snap;
+
+    uint32_t basepri = Bsp_Irq_SaveLow();
+    snap = *App_Nvram_Calib();
+    Bsp_Irq_RestoreLow(basepri);
+
+    const int rc = Drv_Nvram_CalibSave(&snap);
+    if (rc != 0) {
+        LOG_ERROR("calib save failed (%d)", rc);
+    }
+    return rc;
 }
 
 int App_HostCmd_CalibDump(void) {

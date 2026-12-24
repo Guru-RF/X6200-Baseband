@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "board_config.h"
+#include "bsp_board.h"
 #include "bsp_gpio.h"
 #include "bsp_i2c_bus.h"
 #include "bsp_log.h"
@@ -593,5 +594,6 @@ void HAL_I2S_ErrorCallback(I2S_HandleTypeDef *hi2s) {
     }
     s_state = DRV_CODEC_STATE_ERROR;
     (void)HAL_I2S_DMAStop(hi2s);
+    Bsp_Board_RfKill();
     LOG_ERROR("i2s3 dma error 0x%02X", (unsigned)hi2s->ErrorCode);
 }

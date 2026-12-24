@@ -80,6 +80,18 @@ void Bsp_Board_SetTxRelay(bool on) {
                    on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
+/* Direct BSRR writes keep this safe with interrupts disabled (ISR/fault). */
+void Bsp_Board_RfKill(void) {
+    GPIOB->BSRR = ((uint32_t)(PA_PWR_EN_Pin | T_R_RELAY_2_Pin) << 16u);
+    GPIOF->BSRR = (uint32_t)(PA_BIAS_EN_Pin | RF_RX_EN_Pin) |
+                  ((uint32_t)(RF_TX_RELAY_Pin | ACC_TRX_Pin) << 16u);
+}
+
+void Bsp_Board_FaultReset(void) {
+    Bsp_Board_RfKill();
+    NVIC_SystemReset();
+}
+
 void Bsp_Board_FinalPowerCut(void) {
     __disable_irq();
     Bsp_Board_SetLinuxPower(false);

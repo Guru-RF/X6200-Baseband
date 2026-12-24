@@ -217,7 +217,9 @@ address, and every write is a masked read-modify-write against that shadow
 Why: independent writers doing raw register writes would clobber bits owned by
 another feature; the shadow makes bit ownership explicit.
 Consequence: add a new signal as a masked field with its own mask; never write
-the whole register from a client.
+the whole register from a client. The shared ATU L/C expander keeps each bank's
+latch line inside that bank's mask, so the two disjoint masks never clobber each
+other's latched state.
 
 ### Slow hardware runs as a non-blocking automaton
 Context: relays and similar actuators need a pulse sequence that lasts many
@@ -343,23 +345,51 @@ switches relays while tuning.
 Decision: both modes use the same forced low-power tune state — the setpoint is
 forced, the user value saved and restored, the reflected-power clamp skipped and
 the learned transfer frozen; the ATU additionally blanks the carrier while relays
-move (`App/app_alc.h`, `App/app_ptt.h`).
+move (`App/app_alc.h`, `App/app_ptt.h`). The SWR scan carrier is gated by the
+calibration transmit ranges without leaving TX.
 Why: relay gaps and a swept VFO would corrupt the transfer estimate, and the
-carrier must not exist while contacts are switching.
+carrier must not exist while contacts are switching or outside permitted TX
+ranges.
 Consequence: a new tuning mode reuses this state instead of writing its own
 carrier; anything that keys a signal for measurement must freeze `K`.
 
-### PTT is arbitrated with first-wins and a forced-RX latch
+### ATU relay moves use a TX mute hold
+Context: host network and ATU on/off changes can arrive while TX is keyed, and
+the relay sequence takes longer than a single audio block.
+Decision: host direct apply and ATU on/off use a hold that spans the relay
+sequence plus lead and settle windows; the tune search keeps its carrier blank;
+the hold does not block graceful TX exit or emergency RF kill.
+Why: relays must never move under RF, and a host network update must not drop TX
+or wait for RX just because it arrived while keyed.
+Consequence: any new relay move path reuses the same mute-hold state machine;
+emergency paths remain the only ones allowed to kill RF under a held sequence.
+
+### Graceful TX exit replaces the direct RX switch
+Context: cutting the TX path right after PTT release leaves a step in the RF
+envelope and switches PA relays while samples may still be in the pipeline.
+Decision: a normal TX exit ramps every source to zero, drains the FPGA staging
+ring, waits the measured transport delay, and only then performs the RX commit;
+a new request cancels the exit before that commit. Emergency paths keep the
+immediate safe-line kill.
+Why: the RF envelope and the PA/T-R relay timing must be clean on a normal
+release, while a protection must never wait for a ramp.
+Consequence: `GetRadioMode()` still reports TX during the exit; callers that
+distinguish release from emergency use the exit-pending state, not the mode.
+
+### PTT is arbitrated with fixed priority and a forced-RX latch
 Context: many sources can request TX (microphone, foot switch, CAT, CW keyer,
 calibration, ATU, SWR scan).
-Decision: one arbiter (`App/app_ptt.*`) combines the sources, latches the first
-source that becomes active and holds it until every source is released; a
-protection trip forces RX and latches "blocked" so a still-held source cannot
-re-key.
-Why: a source that is still held after a forced RX must not immediately restart
-transmission, and the decision must not be scattered across sources.
-Consequence: a new TX source is an enum entry plus a setter; the transition is
-decided in the main loop, never inside an ISR or a command handler.
+Decision: one arbiter (`App/app_ptt.*`) combines the sources, picks a
+deterministic highest-priority active source and recomputes it whenever the flags
+or TX mode change, holding TX until every source is released; a protection trip
+for a still-held source latches "blocked" (the ISR does only the hardware kill
+and the main loop completes the RX switch) so the source cannot re-key.
+Why: overlapping sources must not keep a stale TX path or signal inhibit, a
+still-held source must not immediately restart transmission after a forced RX,
+and the decision must not be scattered across sources.
+Consequence: a new TX source is an enum entry plus a setter and a priority slot;
+the transition is decided in the main loop, never inside an ISR or a command
+handler.
 
 ## Protection and safety
 
@@ -398,15 +428,19 @@ the trip.
 
 ## Power, watchdog and persistence
 
-### Power-off runs from the tick, not the main loop
+### Power-off timing stays in the tick; blocking phase 0 runs in the main loop
 Context: the main loop can be busy or stuck, but power-off must always be
-reachable.
-Decision: the power-button scan, the auto-off countdown and the power-off
-sequence itself run in the periodic tick (`App/app_power.h`); any context can
-request power-off with a one-shot call.
-Why: a safety-critical action must not depend on the health of the main loop.
-Consequence: put shutdown paths in the tick; a request is a flag and the sequence
-runs there.
+reachable; blocking I2C1 EEPROM writes must not run from an ISR or preempt a
+main-loop I2C1 transfer.
+Decision: the power-button scan, the auto-off countdown and the shutdown timing
+run in the periodic tick (`App/app_power.h`); the tick requests a scheduler
+event for phase 0 and falls back to a shutdown that skips the EEPROM save if the
+main loop does not run it in time. Any context can request power-off with a
+one-shot call.
+Why: a safety-critical action must not depend on the health of the main loop,
+and the EEPROM shares I2C1 with main-loop users.
+Consequence: keep shutdown timing in the tick; blocking bus work belongs to the
+main-loop event, never to the tick path.
 
 ### The application never owns what an earlier stage configured
 Context: the bootloader configures some peripherals before jumping to the

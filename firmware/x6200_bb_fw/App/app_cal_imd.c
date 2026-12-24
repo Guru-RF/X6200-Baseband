@@ -76,7 +76,7 @@ static void imd_enter(void) {
     s_active = true;
     s_tx_on  = false;
     Sdr_TwoTone_Init();
-    App_Alc_SetBypass(true);
+    App_Alc_SetBypass(true, APP_PTT_SOURCE_TWO_TONE);
     imd_report();
 }
 
@@ -84,7 +84,7 @@ static void imd_exit(void) {
     s_active = false;
     s_tx_on  = false;
     App_Ptt_SetTwoTone(false);
-    App_Alc_SetBypass(false);
+    App_Alc_SetBypass(false, APP_PTT_SOURCE_NONE);
 }
 
 static void imd_on_key(char c) {

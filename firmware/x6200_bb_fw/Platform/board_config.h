@@ -1,8 +1,8 @@
 #pragma once
 
 /* Reported over the host protocol base-info (App/app_hostlink). */
-#define BOARD_FW_VERSION "1.2.4-rfg0"
-#define BOARD_FW_DATE    "Dec 20 2026, by R2RFE"
+#define BOARD_FW_VERSION "1.2.4-rfg1"
+#define BOARD_FW_DATE    "Dec 24 2026, by R2RFE"
 
 /* RF ADC/DAC sampling clock: the clock generator OUT1 rate that feeds the FPGA
  * NCO and the I2S_CKIN. The FPGA tuning words, the Nyquist-zone/band selection
@@ -31,6 +31,7 @@
  * boundary. The per-band level table — calibrated so full-scale drive reaches
  * BOARD_TX_MAX_POWER_W at the minimum supply voltage — lives in App/app_alc.c.
  */
+#define BOARD_TX_MIN_POWER_W         0.1f
 #define BOARD_TX_MAX_POWER_W         8.0f
 /* Common smoothing for the TX input RMS and the measured average power. */
 #define BOARD_TX_AVG_TAU_S           0.05f
@@ -97,9 +98,16 @@
  * the UV threshold pair BOARD_CELL_UV_MV / _RELEASE_MV through the s_cell_uv
  * latch), then CV taper by max per-cell voltage. The precharge current is the
  * bq24725 minimum step.
+ *
+ * Charge termination is current-based at CV: the bq24725 has no autonomous
+ * termination, so a sustained low current with quiet radio latches completion
+ * and recharge waits until the strongest cell falls to the recharge threshold.
  */
 #define BOARD_CHG_PRECHARGE_CURRENT_MA   128u
 #define BOARD_CHG_TAPER1_CURRENT_MA      256u
 #define BOARD_CHG_TAPER2_CURRENT_MA      128u
 #define BOARD_CHG_TAPER1_CELL_MV         4150u
 #define BOARD_CHG_TAPER2_CELL_MV         4200u
+#define BOARD_CHG_TERM_CURRENT_MA        64u
+#define BOARD_CHG_RECHARGE_CELL_MV       4100u
+#define BOARD_CHG_TERM_SAMPLES           20u

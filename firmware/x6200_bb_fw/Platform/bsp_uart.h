@@ -17,6 +17,10 @@ int Bsp_Uart_Write(BspUart port, const uint8_t *data, size_t len);
 int Bsp_Uart_WriteAsync(BspUart port, const uint8_t *data, uint16_t len,
                         BspUartTxDoneFn done, void *ctx);
 
+/* Abort an in-flight asynchronous transmit and drop its completion
+ * callback, leaving the port ready for a blocking write. */
+int Bsp_Uart_AbortTx(BspUart port);
+
 int    Bsp_Uart_StartRx(BspUart port);
 int    Bsp_Uart_ReadChar(BspUart port, uint8_t *b);
 size_t Bsp_Uart_RxAvailable(BspUart port);

@@ -11,7 +11,7 @@ This repository is not affiliated with Xiegu. Flashing base firmware is at your 
 
 | Path | What it is |
 |---|---|
-| `firmware/x6200_bb_fw/` | Georgy's firmware at v1.2.4, with its full history (a git subtree), plus our fixes below |
+| `firmware/x6200_bb_fw/` | Georgy's firmware at commit `9c36bb4` (after v1.2.4), with its full history (a git subtree), plus our fixes below |
 | `tools/make_xgf.py` | Packages a build as an `.xgf` for Xiegu's bootloader; the key comes from a file and is not in this repo |
 | branch `gdyuldin/v1.2.4` | The same firmware as a plain tree (the upstream layout), for pull requests to Georgy |
 | tag `research-port-final` | Our earlier X6100-derived DSP research port, vendor-release tools and evidence, before this repo was refocused on Georgy's firmware |

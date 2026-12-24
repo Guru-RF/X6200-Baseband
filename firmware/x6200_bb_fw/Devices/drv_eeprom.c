@@ -71,9 +71,7 @@ int Drv_Eeprom_Write(uint16_t offset, const uint8_t *buf, size_t len) {
 
         written += chunk;
         Bsp_Iwdg_Kick();
-        if (written < len) {
-            Bsp_Time_DelayMs(DRV_EEPROM_WRITE_CYCLE_MS);
-        }
+        Bsp_Time_DelayMs(DRV_EEPROM_WRITE_CYCLE_MS);
     }
     return 0;
 }

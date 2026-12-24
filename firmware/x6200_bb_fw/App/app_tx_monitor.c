@@ -46,20 +46,20 @@
 
 /* Factory meter correction per TX calibration band, in the same order. The
  * raw-to-volt curve already models 40 m, so 40 m is 0 dB and the other bands
- * carry their residual coupler/detector slope relative to it (negative where
- * the band reads slightly high). */
+ * carry their residual slope relative to it; the table is in voltage-domain dB
+ * and scales the detector voltages before squaring. */
 static const float s_meter_corr_default[APP_ALC_BAND_COUNT] = {
-    0.01f,  // 160m
-    -0.09f, // 80m
-    -0.04f, // 60m
-    0.00f,  // 40m
-    0.03f,  // 30m
-    0.00f,  // 20m
-    0.14f,  // 17m
-    0.32f,  // 15m
-    0.52f,  // 12m
-    0.80f,  // 10m
-    2.11f,  // 6m
+    0.005f,  // 160m
+    -0.045f, // 80m
+    -0.02f,  // 60m
+    0.00f,   // 40m
+    0.015f,  // 30m
+    0.00f,   // 20m
+    0.07f,   // 17m
+    0.16f,   // 15m
+    0.26f,   // 12m
+    0.40f,   // 10m
+    1.54f,   // 6m
 };
 
 static struct {
@@ -195,12 +195,17 @@ static void tx_scan(const volatile uint16_t *raw, size_t count) {
     }
 
     /* The tandem-match detector under-reads with frequency; restore both the
-     * forward and reflected power with the current band's meter correction. The
-     * raw voltages stay unscaled: SWR and the ATU window are ratios, where the
-     * factor cancels. */
+     * forward and reflected voltages with the current band's meter correction
+     * before squaring them into power. The raw voltages used by SWR and the ATU
+     * window stay unscaled: those are ratios, where the factor cancels. */
     meter_corr = s_meter.scale;
-    s_fwd_power_inst = fwd_v * fwd_v / APP_TX_MON_LOAD_OHM * meter_corr;
-    s_ref_power = ref_v * ref_v / APP_TX_MON_LOAD_OHM * meter_corr;
+    {
+        float fwd_corr = fwd_v * meter_corr;
+        float ref_corr = ref_v * meter_corr;
+
+        s_fwd_power_inst = fwd_corr * fwd_corr / APP_TX_MON_LOAD_OHM;
+        s_ref_power = ref_corr * ref_corr / APP_TX_MON_LOAD_OHM;
+    }
     if (s_fwd_power_inst > s_fwd_power_peak) {
         s_fwd_power_peak = s_fwd_power_inst;
     } else {

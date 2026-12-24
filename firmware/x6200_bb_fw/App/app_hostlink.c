@@ -53,7 +53,18 @@
 #define HOSTLINK_CMD_WORDS 54u
 #define HOSTLINK_CMD_BYTES (HOSTLINK_CMD_WORDS * 4u)
 
+#define HOSTLINK_BIAS_DRIVE_OFFSET \
+    ((size_t)offsetof(DrvNvramCalib, bias_drive))
+#define HOSTLINK_BIAS_FINAL_OFFSET \
+    ((size_t)offsetof(DrvNvramCalib, bias_final))
+
 #define HOSTLINK_LOW_BYTE_MASK 0x000000FFu
+
+/* No hostlink frame for this long while TX is keyed (or a PTT request is
+ * pending) forces RX and latches PTT until all sources are released. The
+ * value is preliminary, tune on hardware. */
+#define HOSTLINK_FRAME_TIMEOUT_MS 3000u
+#define HOSTLINK_TIMEOUT_CHECK_MS 100u
 
 /* Command-block words are seeded to 0xFF, so an all-ones word means the host
  * never wrote it. */
@@ -157,6 +168,7 @@ static uint32_t          s_cmd_shadow[HOSTLINK_CMD_WORDS] BSP_RAM_D1_BSS;
 static volatile bool     s_cmd_dirty;
 static volatile uint16_t s_pending_host_cmd;
 static volatile bool     s_host_cmd_pending;
+static volatile uint32_t s_last_frame_ms;
 static bool              s_cal_host;
 static bool              s_swr_scan_host;
 
@@ -197,6 +209,7 @@ static size_t hostlink_read_zero_region(uint16_t reg, uint16_t start,
 static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
     size_t ext;
 
+    s_last_frame_ms = Bsp_Time_GetMs();
     App_Power_NotifyHostFrame();
 
     ext = App_HostLinkExt_Read(reg, dst, cap);
@@ -252,18 +265,93 @@ static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
     return 1u;
 }
 
+static bool bias_change_allowed(void) {
+    return App_Radio_GetRadioMode() != APP_RADIO_MODE_TX ||
+           App_Ptt_GetSource() == APP_PTT_SOURCE_CALIB;
+}
+
+static bool bias_field_byte(size_t abs) {
+    return (abs >= HOSTLINK_BIAS_DRIVE_OFFSET &&
+            abs < HOSTLINK_BIAS_DRIVE_OFFSET + sizeof(uint16_t)) ||
+           (abs >= HOSTLINK_BIAS_FINAL_OFFSET &&
+            abs < HOSTLINK_BIAS_FINAL_OFFSET + sizeof(uint16_t));
+}
+
+static void calib_write_filtered(uint16_t off, const uint8_t *data, size_t len) {
+    bool   allowed = bias_change_allowed();
+    size_t pos     = 0u;
+    size_t end     = (size_t)off + len;
+
+    while (pos < len) {
+        size_t abs = (size_t)off + pos;
+
+        if (abs == HOSTLINK_BIAS_DRIVE_OFFSET ||
+            abs == HOSTLINK_BIAS_FINAL_OFFSET) {
+            if (len - pos < sizeof(uint16_t)) {
+                LOG_DEBUG("calib bias partial write ignored");
+                pos++;
+                continue;
+            }
+            if (!allowed) {
+                const uint8_t *cur = (const uint8_t *)App_Nvram_Calib() + abs;
+
+                if (memcmp(cur, data + pos, sizeof(uint16_t)) != 0) {
+                    LOG_WARN("bias change refused while tx");
+                }
+                pos += sizeof(uint16_t);
+                continue;
+            }
+            {
+                uint8_t pair[2] = { data[pos], data[pos + 1u] };
+
+                if ((uint16_t)((uint16_t)pair[0] |
+                               ((uint16_t)pair[1] << 8)) == 0xFFFFu) {
+                    pair[0] = 0u;
+                    pair[1] = 0u;
+                }
+                (void)App_Nvram_CalibWrite((uint16_t)abs, pair,
+                                           sizeof(pair));
+            }
+            pos += sizeof(uint16_t);
+            continue;
+        }
+        if (bias_field_byte(abs)) {
+            pos++;
+            continue;
+        }
+        {
+            size_t chunk = len - pos;
+
+            if (abs < HOSTLINK_BIAS_DRIVE_OFFSET &&
+                end > HOSTLINK_BIAS_DRIVE_OFFSET) {
+                chunk = HOSTLINK_BIAS_DRIVE_OFFSET - abs;
+            } else if (abs < HOSTLINK_BIAS_FINAL_OFFSET &&
+                       end > HOSTLINK_BIAS_FINAL_OFFSET) {
+                chunk = HOSTLINK_BIAS_FINAL_OFFSET - abs;
+            }
+            (void)App_Nvram_CalibWrite((uint16_t)(off + pos), data + pos,
+                                       chunk);
+            pos += chunk;
+        }
+    }
+}
+
 static void hostlink_write(uint16_t reg, const uint8_t *data, size_t len) {
+    s_last_frame_ms = Bsp_Time_GetMs();
     App_Power_NotifyHostFrame();
 
     if (App_HostLinkExt_Write(reg, data, len)) {
         return;
     }
 
-    if (reg <= (HOSTLINK_CMD_BYTES - 1u)) {
-        uint8_t *cmd = (uint8_t *)s_cmd_rx;
-        for (size_t i = 0; i < len; ++i) {
-            cmd[(reg + i) % HOSTLINK_CMD_BYTES] = data[i];
+    if (reg < HOSTLINK_CMD_BYTES) {
+        if (len == 0u || (reg & 3u) != 0u || (len & 3u) != 0u ||
+            (size_t)reg + len > HOSTLINK_CMD_BYTES) {
+            LOG_DEBUG("cmd write rejected reg %u len %u",
+                      (unsigned)reg, (unsigned)len);
+            return;
         }
+        memcpy((uint8_t *)s_cmd_rx + reg, data, len);
         s_cmd_dirty = true;
         App_Scheduler_Notify(APP_SCHED_EV_HOSTLINK);
         return;
@@ -278,7 +366,7 @@ static void hostlink_write(uint16_t reg, const uint8_t *data, size_t len) {
             if (seg > len - done) {
                 seg = len - done;
             }
-            (void)App_Nvram_CalibWrite(off, data + done, seg);
+            calib_write_filtered(off, data + done, seg);
             done += seg;
             off = 0u;
         }
@@ -313,6 +401,10 @@ static void hostlink_run_host_cmd(uint16_t cmd) {
         App_Atu_RequestTune();
         break;
     case HOSTLINK_CMD_CAL_SAVE:
+        if (App_Radio_GetRadioMode() == APP_RADIO_MODE_TX) {
+            LOG_WARN("calib save refused while tx");
+            break;
+        }
         LOG_INFO("host cmd 0x8005 (calib save)");
         (void)App_HostCmd_CalibSave();
         break;
@@ -322,6 +414,7 @@ static void hostlink_run_host_cmd(uint16_t cmd) {
         break;
     case HOSTLINK_CMD_IAP:
         LOG_INFO("host cmd 0x800A (IAP)");
+        App_Radio_EmergencyTxOff();
         Bsp_Time_DelayMs(100);
         Bsp_Boot_EnterIap();
         break;
@@ -422,7 +515,7 @@ static void cmd_rxfilter(uint32_t value) {
 }
 
 static void cmd_rfg_txpwr(uint32_t value) {
-    /* Low byte is rfg; high byte is txpwr in 0.1 W units (0 = 0 W). */
+    /* Low byte is rfg; high byte is txpwr in 0.1 W units. */
     float txpwr_w = (float)((value >> 8) & HOSTLINK_LOW_BYTE_MASK) * 0.1f;
 
     App_RadioState_SetRfg((uint8_t)(value & HOSTLINK_LOW_BYTE_MASK));
@@ -430,9 +523,28 @@ static void cmd_rfg_txpwr(uint32_t value) {
 }
 
 static void cmd_biasdrive_biasfinal(uint32_t value) {
-    /* x6200_biasdrive_biasfinal = 41: drive in bits 0..15, final in 16..31. */
+    /* x6200_biasdrive_biasfinal = 41: drive in bits 0..15, final in 16..31.
+     * 0xFFFF in either 16-bit field is the unset marker and maps to 0; there
+     * is no plausibility window (the driver clamps to the DAC span). Changes
+     * are refused while a non-calibration TX is active. */
     uint16_t bias_drive = (uint16_t)(value & 0xFFFFu);
     uint16_t bias_final = (uint16_t)(value >> 16);
+
+    if (bias_drive == 0xFFFFu) {
+        bias_drive = 0u;
+    }
+    if (bias_final == 0xFFFFu) {
+        bias_final = 0u;
+    }
+    if (!bias_change_allowed()) {
+        const DrvNvramCalib *calib = App_Nvram_Calib();
+
+        if (calib->bias_drive != bias_drive ||
+            calib->bias_final != bias_final) {
+            LOG_WARN("bias change refused while tx");
+        }
+        return;
+    }
 
     if (App_Nvram_CalibSetBias(bias_drive, bias_final) != 0) {
         LOG_ERROR("bias calib update failed");
@@ -487,7 +599,19 @@ static void cmd_sple_atue_trx(uint32_t value) {
     App_RadioState_SetSplit(split);
     App_RadioState_SetSwrScan(swr_scan);
     App_RadioState_SetVoiceRec(voice_rec);
-    (void)Drv_PaBias_SetOff(drive_off, final_off);
+    {
+        bool drive_off_now;
+        bool final_off_now;
+
+        Drv_PaBias_GetOff(&drive_off_now, &final_off_now);
+        if (drive_off_now != drive_off || final_off_now != final_off) {
+            if (bias_change_allowed()) {
+                (void)Drv_PaBias_SetOff(drive_off, final_off);
+            } else {
+                LOG_WARN("bias change refused while tx");
+            }
+        }
+    }
 
     if (s_swr_scan_host != swr_scan) {
         s_swr_scan_host = swr_scan;
@@ -802,6 +926,26 @@ static void hostlink_task(void) {
     }
 }
 
+static void hostlink_timeout_task(void) {
+    AppPttStatus st;
+    uint32_t     now;
+
+    App_Ptt_GetStatus(&st);
+    if (st.blocked) {
+        return;
+    }
+    if (App_Radio_GetRadioMode() != APP_RADIO_MODE_TX &&
+        App_Ptt_GetSource() == APP_PTT_SOURCE_NONE) {
+        return;
+    }
+    now = Bsp_Time_GetMs();
+    if ((int32_t)(now - s_last_frame_ms) < (int32_t)HOSTLINK_FRAME_TIMEOUT_MS) {
+        return;
+    }
+    LOG_WARN("hostlink timeout, forcing rx");
+    App_Ptt_ForceRx();
+}
+
 /* --- init --------------------------------------------------------------- */
 
 int App_HostLink_Init(void) {
@@ -812,10 +956,18 @@ int App_HostLink_Init(void) {
     s_cmd_dirty        = false;
     s_pending_host_cmd = 0u;
     s_host_cmd_pending = false;
+    s_last_frame_ms    = Bsp_Time_GetMs();
 
     if (Bsp_I2cSlave_Init(hostlink_write, hostlink_read) != 0) {
         LOG_ERROR("i2c slave init failed");
         return -1;
     }
-    return App_Scheduler_AddEvent(hostlink_task, APP_SCHED_EV_HOSTLINK);
+    if (App_Scheduler_AddEvent(hostlink_task, APP_SCHED_EV_HOSTLINK) != 0) {
+        return -1;
+    }
+    if (App_Scheduler_Add(hostlink_timeout_task, HOSTLINK_TIMEOUT_CHECK_MS) != 0) {
+        LOG_ERROR("hostlink timeout task add failed");
+        return -1;
+    }
+    return 0;
 }

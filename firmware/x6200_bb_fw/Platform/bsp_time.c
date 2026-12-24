@@ -8,6 +8,7 @@ static struct {
     BspTimeTimerCallback callback;
     void                *ctx;
 } s_timer_cb[BSP_TIME_TIMER_COUNT];
+static bool s_tim7_started;
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     if (htim->Instance == TIM6) {
@@ -20,6 +21,12 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         return;
     }
     if (htim->Instance == TIM7) {
+        /* The guard runs before the keyer so a stalled main loop or audio ISR
+         * still drops the PA on the same tick. */
+        if (s_timer_cb[BSP_TIME_TIMER_TX_GUARD].callback != 0) {
+            s_timer_cb[BSP_TIME_TIMER_TX_GUARD].callback(
+                s_timer_cb[BSP_TIME_TIMER_TX_GUARD].ctx);
+        }
         if (s_timer_cb[BSP_TIME_TIMER_CW_KEY].callback != 0) {
             BSP_PROF_ISR_BEGIN(BSP_PROF_ISR_CW_KEY, prof_start);
             s_timer_cb[BSP_TIME_TIMER_CW_KEY].callback(
@@ -63,6 +70,7 @@ int Bsp_Time_StartTimer(BspTimeTimer timer, BspTimeTimerCallback callback,
         htim = &htim6;
         break;
     case BSP_TIME_TIMER_CW_KEY:
+    case BSP_TIME_TIMER_TX_GUARD:
         htim = &htim7;
         break;
     default:
@@ -71,6 +79,18 @@ int Bsp_Time_StartTimer(BspTimeTimer timer, BspTimeTimerCallback callback,
 
     s_timer_cb[timer].callback = callback;
     s_timer_cb[timer].ctx      = ctx;
+    if (htim == &htim7) {
+        if (s_tim7_started) {
+            return 0;
+        }
+        if (HAL_TIM_Base_Start_IT(htim) != HAL_OK) {
+            s_timer_cb[timer].callback = 0;
+            s_timer_cb[timer].ctx      = 0;
+            return -1;
+        }
+        s_tim7_started = true;
+        return 0;
+    }
     if (HAL_TIM_Base_Start_IT(htim) != HAL_OK) {
         s_timer_cb[timer].callback = 0;
         s_timer_cb[timer].ctx      = 0;

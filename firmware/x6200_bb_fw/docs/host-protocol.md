@@ -23,6 +23,12 @@ The write and read hooks run in the I2C interrupt, so they only copy bytes and
 latch flags. Blocking work (saving calibration, power-off, entering the
 bootloader) is deferred to the main loop through the scheduler.
 
+An I2C receive frame is delivered only when it ends with a clean
+acknowledge-failure (short master write ended by STOP). Frames with any other
+bus error are discarded. A host frame that arrives after a protection or
+host-silence forced RX does not clear the PTT latch; the held sources must be
+released first.
+
 The I2C link carries only control. The telemetry and the optional host audio
 stream travel on a separate USART2 data link; see
 [custom-audio-protocol.md](custom-audio-protocol.md).
@@ -53,6 +59,21 @@ at `+0x41`, firmware date at `+0x61`.
 Address `0x0000` is direction-dependent: a write is the command block, a read is
 the identity block. The meaning of each command word is defined by the handlers
 and index enum at the top of `App/app_hostlink.c`.
+
+Both command blocks accept writes only as complete aligned 32-bit words inside
+the block; partial, unaligned or out-of-range writes are ignored. Calibration
+writes keep byte granularity, except the bias fields, which update only as
+complete 16-bit fields.
+
+### Bias command word
+
+Index 41 (`0x00A4`) carries the PA bias calibration values: drive bias in bits
+0..15 and final bias in bits 16..31. `0xFFFF` in either field is the unset
+marker and maps to zero; there is no plausibility window, and the DAC driver
+limits the applied value to its register span. Changes are applied in RX and in
+signal-inhibited calibration TX; in a driven TX they are refused without
+changing the calibration copy or the DACs. The same guard applies to the bias
+off bits in word 12.
 
 ### Equalizer command words
 
@@ -97,7 +118,26 @@ Index 33 (`0x0084`) carries the CW keyer settings:
 
 With both paddles squeezed, iambic A/B alternate the dit/dah sequence, while
 ultimatic repeats the last-pressed paddle without alternation. Index 34
-(`0x0088`) carries the QSK hold-off and the dah/dot duration ratio.
+(`0x0088`) carries the QSK hold-off and the dah/dot duration ratio; the hold-off
+is clamped between the minimum safe value and the maximum protocol value.
+
+### ATU network command word
+
+Index 17 (`0x0044`) carries an explicit ATU network selection:
+
+| Bits | Field |
+|---|---|
+| `0..7` | C (capacitor) code |
+| `8..15` | L (inductor) code |
+| `16` | SW (0/1) |
+
+C and L are six-bit codes; out-of-range values are clamped. The network is
+applied in C, L, SW order. While the ATU is enabled outside a tune, the network
+is applied in place even during keyed TX, under a short TX mute hold spanning
+the relay sequence and its lead/settle windows. During a graceful TX exit it is
+applied after the RX commit. The request is ignored only while a tune owns the
+network. The same packing is used for the ATU parameters in the telemetry
+packet. The all-ones word is the never-written sentinel and is ignored.
 
 ### Host commands (`0xFFFE`)
 
@@ -105,10 +145,15 @@ ultimatic repeats the last-pressed paddle without alternation. Index 34
 |---|---|
 | `0x8002` | reset AGC statistics |
 | `0x8003` | dump calibration summary to the log |
-| `0x8004` | start an ATU tune |
-| `0x8005` | save the calibration block |
+| `0x8004` | start an ATU tune (only from RX with no TX source active) |
+| `0x8005` | save the calibration block (ignored while transmitting) |
 | `0x8009` | power off |
-| `0x800A` | enter the bootloader (IAP) |
+| `0x800A` | enter the bootloader (IAP), with TX lines forced safe first |
+
+If hostlink frames stop while TX is keyed or a PTT request is active, the
+firmware forces RX and latches PTT until all sources are released. Ordinary read
+frames count as host activity. In RX with no active PTT the condition does
+nothing.
 
 ## Extended page
 
@@ -119,7 +164,7 @@ It lives outside the base ranges so the two never collide.
 
 | Range | Contents |
 |---|---|
-| `0x4000..0x4007` | magic string `R2RFE_FW`, opens the page |
+| `0x4000..0x4007` | magic string `R2RFE_FW` (8 bytes), opens the page |
 | `0x4008..0x4013` | read-only info block, readable with the page closed |
 | `0x4100..0x41FF` | command block, one 32-bit word per command at `index*4` |
 
@@ -147,16 +192,31 @@ Current extended-page commands:
 | `0x410C` | stream framing: 0 = default, 1 = custom (host audio stream) |
 | `0x4110` | host audio routes: bit mask of `DEMOD`/`PLAY`/`MIC`/`TXIN` |
 | `0x4114` | demod stream tap: 0 = raw demodulated audio (before the voice blocks), 1 = processed audio (after the voice blocks) |
-| `0x4118` | telemetry profile: 0 = OEM packet (default), 1 = new packet; the new packet also selects the custom stream framing |
+| `0x4118` | telemetry profile: 0 = OEM packet (default), 1 = new packet; profile 1 requires custom stream framing |
 | `0x411C` | AGC: bits 0..7 = noise threshold delta in dB (0..50, clamped); the remaining bits are reserved for future AGC settings |
 
 The TX filter is valid for `50..5900 Hz` edges with at least `50 Hz` between them.
 An invalid word, and the `0xFFFFFFFF` "not sent" sentinel, is ignored and the
-previous setting stays. The CW peak Q is clamped to its valid range. These
-values are not persisted: the host sends them again after each boot.
+previous setting stays; a sentinel word is not stored. The CW peak Q is clamped
+to its valid range. These values are not persisted: the host sends them again
+after each boot.
 
-The page is closed until the magic string is written: until the eight bytes of
-`0x4000..0x4007` match, every command word is ignored.
+The stream framing and telemetry profile form a pair: profile 1 requires custom
+framing. Both words may be written in one transaction, in which case the pair is
+applied together. If only an invalid pair is requested (profile 1 with default
+framing), it is held and the previous working setting stays in effect until a
+valid companion word arrives: after profile 1, write custom framing; after
+switching back to profile 0, default framing can be requested again. Returning
+to profile 0 does not change the stream framing by itself. A host can tell which
+telemetry packet format is active from the packets it receives.
+
+The page opens as soon as the eight-byte magic matches `0x4000..0x4007` and stays
+open; partial magic writes are rejected. Command words written while the page is
+closed are ignored and not remembered. Extended command words follow the same
+aligned whole-word write rule as the base command block.
+
+TX power in the base command block is expressed in tenths of a watt; zero maps
+to the smallest supported power step, so zero-watt transmission is not a mode.
 
 The magic is compared byte by byte, so it is independent of the payload's
 endianness. The layout version word records the page revision; increment it on a

@@ -142,4 +142,5 @@ void App_Telemetry_SetTx(bool tx);
  * (telemetry_flow_v1_t). Values above 1 are ignored. Profile 1 also selects the
  * 1024-point spectrum; the caller is responsible for the COBS framing the new
  * packet needs. */
-void App_Telemetry_SetProfile(uint8_t profile);
+void    App_Telemetry_SetProfile(uint8_t profile);
+uint8_t App_Telemetry_GetProfile(void);

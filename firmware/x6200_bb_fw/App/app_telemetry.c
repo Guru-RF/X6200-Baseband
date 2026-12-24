@@ -385,3 +385,7 @@ void App_Telemetry_SetProfile(uint8_t profile) {
     s_v1_busy_frames = 0u;
     LOG_INFO("telemetry profile %u", (unsigned)profile);
 }
+
+uint8_t App_Telemetry_GetProfile(void) {
+    return s_profile;
+}
