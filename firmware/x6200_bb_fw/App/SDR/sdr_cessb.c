@@ -363,10 +363,16 @@ static void cessb_pass(SdrCessbPass *p, SdrCessbBlock *b, uint32_t n)
     arm_fir_f32(&p->fir_i, b->corr_i, b->fir_i, n);
     arm_fir_f32(&p->fir_q, b->corr_q, b->fir_q, n);
 
+    /* SDR_CESSB_HOST_NO_CORRECTION is set only by the host TX test
+     * (tests/Makefile, tx_chain_harness_nocorr), never by the firmware build:
+     * without the correction CESSB only raises the level, the "correction
+     * disabled" case of the notched-noise test. */
+#ifndef SDR_CESSB_HOST_NO_CORRECTION
     for (uint32_t k = 0; k < n; ++k) {
         b->out_i[k] += b->fir_i[k];
         b->out_q[k] += b->fir_q[k];
     }
+#endif
 }
 
 static void cessb_process_block(float *i, float *q, uint32_t n)
