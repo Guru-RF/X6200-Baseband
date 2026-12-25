@@ -214,6 +214,25 @@ def measure(z, fs):
                 avg=10 * np.log10(mean), peak=20 * np.log10(peak))
 
 
+def tapered_notch_db(z, fs):
+    """Notch depth of a short slice. A raw FFT leaks the band into the notch
+    unless the slice is an integer number of periods, which the early window
+    is not. The 10 % taper is the one the radio reduction uses."""
+    n = len(z)
+    m = max(1, n // 10)
+    w = np.ones(n)
+    t = np.arange(m)
+    w[:m] = 0.5 - 0.5 * np.cos(np.pi * t / m)
+    w[-m:] = w[:m][::-1]
+    freqs = np.fft.fftfreq(n, 1 / fs)
+    power = np.abs(np.fft.fft(z * w)) ** 2
+    (low, high), (n_low, n_high) = NOTCH_BAND_HZ, NOTCH_HZ
+    notch = (freqs >= n_low) & (freqs <= n_high)
+    loaded = (((freqs >= low) & (freqs < n_low)) |
+              ((freqs > n_high) & (freqs <= high)))
+    return 10 * np.log10(power[notch].mean() / power[loaded].mean() + 1e-30)
+
+
 def notch_db(z, fs):
     """Power per Hz in the notch relative to the loaded part of the band (USB)."""
     freqs = np.fft.fftfreq(len(z), 1 / fs)
@@ -448,9 +467,30 @@ def main():
                         rekey=2 * len(loud) / FS, **line_in)
     first, second = np.split(keyed['alc48'][:2 * len(loud)], 2)
     settled = notch_db(second, FS)
-    print(f'   Noise +6 dB, first period {notch_db(first, FS):.1f} dB, '
-          f'second period {settled:.1f} dB')
+    # The radio's early window is 0.8..1.3 s. The whole first period still
+    # contains the 560 ms before the catch, and that short fill dominates a
+    # power average, so gate the same slice the radio measures.
+    early = tapered_notch_db(first[int(0.8 * FS):int(1.3 * FS)], FS)
+    off_early = tapered_notch_db(
+        harness.run(loud, level=6, cessb=0, **line_in)['alc48'][int(0.8 * FS):int(1.3 * FS)], FS)
+    print(f'   Noise +6 dB, 0.8..1.3 s {early:.1f} dB, '
+          f'off {off_early:.1f} dB, second period {settled:.1f} dB')
+    # A half-second tapered slice bottoms out near -24 dB even when the
+    # periodic measurement is -34. Compare with CESSB off on the same slice:
+    # the pre-catch fill is about 10 dB worse than off.
+    check(early <= off_early + 3.0, 'line-in: early window still fills the notch')
     check(settled <= NOTCH_FLOOR_DB, 'line-in: drive did not settle by the second period')
+    # The radio is quiet for about 0.3 s after key-down, and the capture
+    # starts at 0.8 s. The hole has to match CESSB off on that same slice.
+    delayed = np.concatenate((np.zeros(int(0.3 * FS), dtype=loud.dtype), loud))
+    sl = slice(int(0.8 * FS), int(1.3 * FS))
+    held_db = tapered_notch_db(harness.run(delayed, level=6, **line_in)['alc48'][sl], FS)
+    held_off = tapered_notch_db(
+        harness.run(delayed, level=6, cessb=0, **line_in)['alc48'][sl], FS)
+    print(f'   Noise +6 dB after 0.3 s silence, 0.8..1.3 s {held_db:.1f} dB, '
+          f'off {held_off:.1f} dB')
+    check(held_db <= held_off + 3.0,
+          'line-in: quiet key-down still fills the notch')
     check(np.max(np.abs(keyed['iq12'][-len(fresh):] - fresh)) < 1e-5,
           'line-in: sustained drive reduction carried over to the next transmission')
 

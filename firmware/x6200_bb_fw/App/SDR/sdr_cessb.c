@@ -44,10 +44,20 @@ static const float k_cessb_clip_db[SDR_CESSB_PASSES] = { -1.0f, -0.5f };
 #define SDR_CESSB_MAX_LEVEL_DB     6.0f
 
 /* Use peaks over several voice periods. Track their rise across syllables
- * and follow falling peaks faster to restore gain in speech pauses. */
-#define SDR_CESSB_PEAK_SAMPLES (SDR_CESSB_RATE_HZ * 40u / 1000u)
-#define SDR_CESSB_RISE_ALPHA   (1.0f / (SDR_CESSB_RATE_HZ * 0.75f))
-#define SDR_CESSB_FALL_ALPHA   (1.0f / (SDR_CESSB_RATE_HZ * 0.1f))
+ * and follow falling peaks faster to restore gain in speech pauses.
+ *
+ * Arming on the peak cannot separate the two: after the line-in clip both
+ * sit at full scale, speech for up to 520 ms. The window RMS can. On the
+ * 12 kHz IQ, noise stays above 0.40 for the whole transmission and the
+ * longest speech run above 0.40 is 400 ms. Eight windows (320 ms) reaches
+ * only the tail of that longest syllable. Noise is then caught by the fast
+ * slew in time for the radio's 0.8 s window, quiet key-down included. */
+#define SDR_CESSB_PEAK_SAMPLES  (SDR_CESSB_RATE_HZ * 40u / 1000u)
+#define SDR_CESSB_LOUD_WINDOWS  8u
+#define SDR_CESSB_LOUD_RMS      0.40f
+#define SDR_CESSB_RISE_ALPHA    (1.0f / (SDR_CESSB_RATE_HZ * 0.75f))
+#define SDR_CESSB_FALL_ALPHA    (1.0f / (SDR_CESSB_RATE_HZ * 0.1f))
+#define SDR_CESSB_CATCH_ALPHA   (1.0f / (SDR_CESSB_RATE_HZ * 0.015f))
 
 _Static_assert((SDR_CESSB_NUM_TAPS & 1u) == 1u, "taps must be odd");
 _Static_assert(SDR_CESSB_DELAY * 2u + 1u == SDR_CESSB_NUM_TAPS,
@@ -83,9 +93,13 @@ typedef struct {
     Sdr_Nco              nco;
     float                power_up;
     float                peak_sq;
+    float                sum_sq;
     uint32_t             peak_count;
+    uint32_t             loud_windows;
     float                last_peak;
     float                sustained_peak;
+    bool                 catching;
+    bool                 caught;
     bool                 on;
     bool                 params_pending;
     bool                 on_req;
@@ -146,9 +160,13 @@ static void cessb_reset(void)
 
     Sdr_Nco_Init(&c->nco);
     c->peak_sq        = 0.0f;
+    c->sum_sq         = 0.0f;
     c->peak_count     = 0u;
+    c->loud_windows   = 0u;
     c->last_peak      = 0.0f;
     c->sustained_peak = 0.0f;
+    c->catching       = false;
+    c->caught         = false;
     for (uint32_t n = 0; n < SDR_CESSB_PASSES; ++n) {
         SdrCessbPass *p = &c->pass[n];
 
@@ -399,13 +417,33 @@ static float cessb_drive(SdrCessb *c, float i, float q)
     if (power > c->peak_sq) {
         c->peak_sq = power;
     }
+    c->sum_sq += power;
     if (++c->peak_count == SDR_CESSB_PEAK_SAMPLES) {
+        float rms = sqrtf(c->sum_sq / (float)SDR_CESSB_PEAK_SAMPLES);
+
         c->last_peak  = sqrtf(c->peak_sq);
         c->peak_sq    = 0.0f;
+        c->sum_sq     = 0.0f;
         c->peak_count = 0u;
+        if (!c->caught) {
+            if (rms >= SDR_CESSB_LOUD_RMS) {
+                c->loud_windows++;
+                if (c->loud_windows >= SDR_CESSB_LOUD_WINDOWS) {
+                    c->caught   = true;
+                    c->catching = true;
+                }
+            } else {
+                c->loud_windows = 0u;
+            }
+        }
     }
-    float alpha = c->last_peak > c->sustained_peak
-                      ? SDR_CESSB_RISE_ALPHA : SDR_CESSB_FALL_ALPHA;
+    if (c->catching && c->sustained_peak >= c->last_peak * 0.98f) {
+        c->catching = false;
+    }
+    float alpha = SDR_CESSB_FALL_ALPHA;
+    if (c->last_peak > c->sustained_peak) {
+        alpha = c->catching ? SDR_CESSB_CATCH_ALPHA : SDR_CESSB_RISE_ALPHA;
+    }
     c->sustained_peak += alpha * (c->last_peak - c->sustained_peak);
     if (c->sustained_peak * c->power_up > limit) {
         return limit / c->sustained_peak;
