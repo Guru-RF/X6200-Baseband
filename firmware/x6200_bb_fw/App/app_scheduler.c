@@ -6,7 +6,7 @@
 #include "bsp_prof.h"
 #include "bsp_time.h"
 
-#define APP_SCHEDULER_MAX_TASKS 16
+#define APP_SCHEDULER_MAX_TASKS 20
 
 static AppSchedulerTask    s_tasks[APP_SCHEDULER_MAX_TASKS];
 static size_t              s_task_count;

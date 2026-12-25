@@ -65,16 +65,16 @@ void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOH, AUDIO_OUT_EN_Pin|AUDIO_OUT_ATT_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOF, PA_BIAS_EN_Pin|RF_TX_RELAY_Pin|RF_RX_EN_Pin|ACC_TRX_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOF, PA_BIAS_EN_Pin|RF_RX_EN_Pin|LINUX_POWER_Pin, GPIO_PIN_SET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOF, RF_TX_RELAY_Pin|ACC_TRX_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOE, STATUS_LED_GREEN_Pin|STATUS_LED_RED_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(POWER_HOLD_GPIO_Port, POWER_HOLD_Pin, GPIO_PIN_SET);
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(LINUX_POWER_GPIO_Port, LINUX_POWER_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pins : PB3 PB15 PB14 PB13
                            PB12 PB2 PB11 PB0 */

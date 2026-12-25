@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "app_atu.h"
+#include "app_ptt.h"
 #include "app_radio_state.h"
 #include "app_tx_monitor.h"
 #include "board_config.h"
@@ -99,8 +100,8 @@
 #define APP_ALC_G_CAL_SLEW_DB_PER_S 20.0f
 
 /* Slow level limiter: attack on sustained average forward power above the
- * setpoint, release in pauses and at a 0 W setpoint. The deadband keeps
- * modulated envelopes from breathing around the setpoint. */
+ * setpoint, release in pauses. The deadband keeps modulated envelopes from
+ * breathing around the setpoint. */
 #define APP_ALC_SCAN_DT_S ((float)DRV_ADC_MON_SCAN_PERIOD_US * 1.0e-6f)
 #define APP_ALC_G_LEVEL_HYST 0.03f
 /* The level limiter closes a loop through the 50 ms fwd_avg filter; a much
@@ -267,6 +268,7 @@ typedef struct {
 
 typedef struct {
     volatile float    tx_ramp;
+    float             applied; /* ramp value applied by the last TX block */
     volatile bool     tx_ramp_active;
     volatile bool     armed;   /* ramp started this transmission */
     volatile uint32_t pos;     /* scans into the ramp, for the raised-cosine shape */
@@ -389,9 +391,11 @@ static struct {
     volatile uint32_t run;
 } s_ramp_info;
 
-static volatile bool     s_bypass;
-static volatile bool     s_tx_active;
-static volatile bool     s_tx_const_env;
+static volatile bool          s_bypass;
+static volatile AppPttSource  s_bypass_source;
+static volatile AppPttSource  s_tx_source;
+static volatile bool          s_tx_active;
+static volatile bool          s_tx_const_env;
 
 static uint32_t isqrt_u32(uint32_t x) {
     uint32_t res = 0u;
@@ -453,9 +457,13 @@ static float alc_level_from_factor(float factor) {
     return db;
 }
 
+static bool alc_bypass_active_locked(void) {
+    return s_bypass && s_bypass_source != APP_PTT_SOURCE_NONE &&
+           s_tx_source == s_bypass_source;
+}
+
 static void alc_indicator_read_locked(AlcIndState *st) {
-    st->active = !s_bypass && s_setpoint.limit_mw != 0u &&
-                 !s_tx_ramp.tx_ramp_active;
+    st->active = !alc_bypass_active_locked() && !s_tx_ramp.tx_ramp_active;
     st->tune = s_tune.active;
     st->g_level = s_layers.g_level;
     st->g_fast = s_layers.g_fast;
@@ -748,6 +756,20 @@ static void alc_reset_level_locked(void) {
     s_layers.g_level = 1.0f;
 }
 
+static void alc_bypass_enter_locked(void) {
+    s_layers.gain_q15     = (uint32_t)APP_ALC_Q15_ONE;
+    s_layers.gain_rel_q15 = APP_ALC_Q15_ONE;
+    alc_reset_tx_delay_locked();
+}
+
+static void alc_bypass_leave_locked(void) {
+    alc_reset_level_locked();
+    alc_reset_tx_stream_locked();
+    s_layers.fast_clamp_q15 = APP_ALC_Q15_ONE;
+    s_layers.swr_clamp_q15  = APP_ALC_Q15_ONE;
+    s_layers.ext_alc_q15    = APP_ALC_Q15_ONE;
+}
+
 static void tune_enter(AlcTuneOwner owner, float power_w) {
     float k_mod = sqrtf(power_w / BOARD_TX_MAX_POWER_W);
 
@@ -939,8 +961,9 @@ static void alc_ramp_probe_finalize(void) {
 }
 
 void App_Alc_Init(void) {
-    s_setpoint.limit_mw     = 0u;
-    s_setpoint.k_mod        = 0.0f;
+    s_setpoint.limit_mw     = (uint32_t)(BOARD_TX_MIN_POWER_W * 1000.0f + 0.5f);
+    s_setpoint.k_mod        =
+        sqrtf(BOARD_TX_MIN_POWER_W / BOARD_TX_MAX_POWER_W);
     s_layers.g_cal          = 1.0f;
     s_layers.g_level        = 1.0f;
     s_layers.g_fast         = 1.0f;
@@ -985,11 +1008,14 @@ void App_Alc_Init(void) {
     s_measure.pred_pow_avg  = 0.0f;
     s_measure.gain_avg      = 1.0f;
     s_tx_ramp.tx_ramp        = 1.0f;
+    s_tx_ramp.applied        = 1.0f;
     s_tx_ramp.tx_ramp_active = false;
     s_tx_ramp.armed          = false;
     s_tx_ramp.pos            = 0u;
     s_tx_ramp.steps          = APP_ALC_TX_RAMP_STEPS_LONG;
     s_bypass                 = false;
+    s_bypass_source          = APP_PTT_SOURCE_NONE;
+    s_tx_source              = APP_PTT_SOURCE_NONE;
     s_tx_active              = false;
     s_tx_const_env           = false;
     alc_ramp_probe_reset(false);
@@ -1018,21 +1044,15 @@ void App_Alc_Init(void) {
 }
 
 void App_Alc_SetPowerLimit(float txpwr_w) {
-    float    k_mod = 0.0f;
+    float    k_mod;
     uint32_t irq;
 
-    if (s_bypass) {
-        return;
+    if (!(txpwr_w >= BOARD_TX_MIN_POWER_W)) {
+        txpwr_w = BOARD_TX_MIN_POWER_W;
+    } else if (txpwr_w > BOARD_TX_MAX_POWER_W) {
+        txpwr_w = BOARD_TX_MAX_POWER_W;
     }
-
-    if (txpwr_w <= 0.0f) {
-        txpwr_w = 0.0f;
-    } else {
-        k_mod = sqrtf(txpwr_w / BOARD_TX_MAX_POWER_W);
-        if (k_mod > 1.0f) {
-            k_mod = 1.0f;
-        }
-    }
+    k_mod = sqrtf(txpwr_w / BOARD_TX_MAX_POWER_W);
 
     irq = Bsp_Irq_Save();
     if (s_tune.active) {
@@ -1043,21 +1063,6 @@ void App_Alc_SetPowerLimit(float txpwr_w) {
     }
     s_setpoint.limit_mw = (uint32_t)(txpwr_w * 1000.0f + 0.5f);
     s_setpoint.k_mod    = k_mod;
-
-    if (txpwr_w <= 0.0f) {
-        /* No power requested: the float stage mutes the output but keeps the
-         * learned transfer K, g_cal, g_level and the clamps, so a re-enable does
-         * not restart open-loop. K is not updated while the setpoint is 0. */
-        s_layers.gain_q15        = 0u;
-        s_measure.p_pred         = 0.0f;
-        s_measure.fwd_pep_w      = 0.0f;
-        s_measure.fwd_avg_w      = 0.0f;
-        s_measure.ref_avg_w      = 0.0f;
-        s_tx_ramp.tx_ramp        = 1.0f;
-        s_tx_ramp.tx_ramp_active = false;
-        s_tx_ramp.armed          = false;
-        alc_reset_tx_delay_locked();
-    }
     Bsp_Irq_Restore(irq);
 }
 
@@ -1095,6 +1100,8 @@ static float alc_k_block_weight(float k_inst, float out_peak_w, float k_ref) {
 
 static void alc_level_update(float fwd_avg_w, uint32_t limit_mw) {
     float g = s_layers.g_level;
+    float limit_w = (float)limit_mw * 0.001f;
+    float rel_alpha;
 
     /* Keep the working point across RX gaps; inside TX silence still lets the
      * slow limiter release. */
@@ -1102,27 +1109,21 @@ static void alc_level_update(float fwd_avg_w, uint32_t limit_mw) {
         return;
     }
 
-    if (limit_mw == 0u) {
-        g += s_tx_f.level_release_alpha * (1.0f - g);
-    } else {
-        float limit_w = (float)limit_mw * 0.001f;
-        float rel_alpha = (fwd_avg_w <
-                           limit_w * APP_ALC_G_LEVEL_SILENCE_FRAC)
-                              ? s_tx_f.level_release_silence_alpha
-                              : s_tx_f.level_release_alpha;
+    rel_alpha = (fwd_avg_w < limit_w * APP_ALC_G_LEVEL_SILENCE_FRAC)
+                    ? s_tx_f.level_release_silence_alpha
+                    : s_tx_f.level_release_alpha;
 
-        if (fwd_avg_w > limit_w * (1.0f + APP_ALC_G_LEVEL_HYST)) {
-            float target = g * sqrtf(limit_w / fwd_avg_w);
+    if (fwd_avg_w > limit_w * (1.0f + APP_ALC_G_LEVEL_HYST)) {
+        float target = g * sqrtf(limit_w / fwd_avg_w);
 
-            if (target > 1.0f) {
-                target = 1.0f;
-            }
-            if (target < g) {
-                g += s_tx_f.level_attack_alpha * (target - g);
-            }
-        } else if (fwd_avg_w < limit_w * (1.0f - APP_ALC_G_LEVEL_HYST)) {
-            g += rel_alpha * (1.0f - g);
+        if (target > 1.0f) {
+            target = 1.0f;
         }
+        if (target < g) {
+            g += s_tx_f.level_attack_alpha * (target - g);
+        }
+    } else if (fwd_avg_w < limit_w * (1.0f - APP_ALC_G_LEVEL_HYST)) {
+        g += rel_alpha * (1.0f - g);
     }
     if (!(g > APP_ALC_G_LEVEL_MIN)) {
         g = APP_ALC_G_LEVEL_MIN;
@@ -1142,7 +1143,7 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
     float    ext_corr;
 #endif
 
-    if (s_bypass) {
+    if (alc_bypass_active_locked()) {
         s_layers.gain_q15       = (uint32_t)APP_ALC_Q15_ONE;
         s_layers.gain_rel_q15   = APP_ALC_Q15_ONE;
         s_layers.active_layer   = APP_ALC_LAYER_NONE;
@@ -1150,8 +1151,7 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
     }
 
     /* External ALC: a lower code asks for more attenuation; ext_corr is a power
-     * factor, so the applied amplitude is 1/sqrt(ext_corr). Runs before the 0 W
-     * early return so the backoff keeps tracking while silent. */
+     * factor, so the applied amplitude is 1/sqrt(ext_corr). */
 #if APP_ALC_EXT_ALC_ENABLE
     ext_raw = ext_alc_raw;
     if (ext_raw > APP_ALC_EXT_RAW_ZERO) {
@@ -1166,23 +1166,6 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
     (void)ext_alc_raw;
     s_layers.ext_alc_q15 = APP_ALC_Q15_ONE;
 #endif
-
-    if (s_setpoint.limit_mw == 0u) {
-        /* Output stays silent, but K, g_cal, g_level and the clamps are kept so
-         * a re-enable does not restart open-loop. g_level keeps releasing. */
-        alc_level_update(0.0f, 0u);
-        s_measure.p_pred         = 0.0f;
-        s_measure.fwd_pep_w      = 0.0f;
-        s_measure.fwd_avg_w      = 0.0f;
-        s_measure.ref_avg_w      = 0.0f;
-        s_tx_ramp.tx_ramp        = 1.0f;
-        s_tx_ramp.tx_ramp_active = false;
-        s_tx_ramp.armed          = false;
-        s_layers.active_layer    = APP_ALC_LAYER_NONE;
-        s_layers.gain_q15        = 0u;
-        s_layers.gain_rel_q15    = 0;
-        return;
-    }
 
     s_measure.fwd_pep_w = fwd_pep_w;
     s_measure.fwd_avg_w = fwd_avg_w;
@@ -1334,7 +1317,7 @@ void App_Alc_NotifyTxStart(void) {
 
     irq = Bsp_Irq_Save();
     s_tx_active = true;
-    if (s_bypass) {
+    if (alc_bypass_active_locked()) {
         s_layers.gain_q15     = (uint32_t)APP_ALC_Q15_ONE;
         s_layers.gain_rel_q15 = APP_ALC_Q15_ONE;
         Bsp_Irq_Restore(irq);
@@ -1352,6 +1335,7 @@ void App_Alc_NotifyTxStart(void) {
     s_tx_ramp.steps          = (s_k.k_valid && cw) ? APP_ALC_TX_RAMP_STEPS_SHORT
                                                    : APP_ALC_TX_RAMP_STEPS_LONG;
     s_tx_ramp.tx_ramp        = 0.0f;
+    s_tx_ramp.applied        = 0.0f;
     s_tx_ramp.tx_ramp_active = false;
     s_tx_ramp.armed          = false;
     s_tx_ramp.pos            = 0u;
@@ -1386,6 +1370,7 @@ void App_Alc_NotifyTxStop(void) {
     }
     alc_k_ratio_track();
     s_tx_ramp.tx_ramp        = 1.0f;
+    s_tx_ramp.applied        = 1.0f;
     s_tx_ramp.tx_ramp_active = false;
     s_tx_ramp.armed          = false;
     Bsp_Irq_Restore(irq);
@@ -1438,22 +1423,33 @@ void App_Alc_ResetSwrClamp(void) {
     Bsp_Irq_Restore(irq);
 }
 
-void App_Alc_SetBypass(bool on) {
+void App_Alc_SetBypass(bool on, AppPttSource source) {
     uint32_t irq = Bsp_Irq_Save();
+    bool     was_active = alc_bypass_active_locked();
+    bool     is_active;
 
     s_bypass = on;
-    if (on) {
-        s_layers.gain_q15     = (uint32_t)APP_ALC_Q15_ONE;
-        s_layers.gain_rel_q15 = APP_ALC_Q15_ONE;
-        alc_reset_tx_delay_locked();
-    } else {
-        /* Drop any attenuation a previous transmission left in the limiters so
-         * normal operation restarts from a clean state. */
-        alc_reset_level_locked();
-        alc_reset_tx_stream_locked();
-        s_layers.fast_clamp_q15 = APP_ALC_Q15_ONE;
-        s_layers.swr_clamp_q15  = APP_ALC_Q15_ONE;
-        s_layers.ext_alc_q15    = APP_ALC_Q15_ONE;
+    s_bypass_source = on ? source : APP_PTT_SOURCE_NONE;
+    is_active = alc_bypass_active_locked();
+    if (!was_active && is_active) {
+        alc_bypass_enter_locked();
+    } else if (was_active && !is_active) {
+        alc_bypass_leave_locked();
+    }
+    Bsp_Irq_Restore(irq);
+}
+
+void App_Alc_NotifyTxSource(AppPttSource source) {
+    uint32_t irq = Bsp_Irq_Save();
+    bool     was_active = alc_bypass_active_locked();
+    bool     is_active;
+
+    s_tx_source = source;
+    is_active = alc_bypass_active_locked();
+    if (!was_active && is_active) {
+        alc_bypass_enter_locked();
+    } else if (was_active && !is_active) {
+        alc_bypass_leave_locked();
     }
     Bsp_Irq_Restore(irq);
 }
@@ -1562,9 +1558,12 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
     float    target_w;
     float    g_cal;
     float    base_layers;
-    float    g_base_rel;
-    float    tx_ramp;
+    float    ramp_from;
+    float    ramp_to;
+    float    ramp_step;
+    float    ramp_mid;
     float    out_base;
+    float    pred_peak_base_sq = 0.0f;
     float    p_thresh = 0.0f;
     float    k_used;
     float    fwd;
@@ -1580,12 +1579,12 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
     if (i == 0 || q == 0 || count == 0u) {
         return;
     }
-    if (s_bypass) {
+    if (alc_bypass_active_locked()) {
         return;
     }
 
     k_mod = s_setpoint.k_mod;
-    if (s_setpoint.limit_mw == 0u || !(k_mod > 0.0f)) {
+    if (!(k_mod > 0.0f)) {
         alc_reset_tx_delay_locked();
         for (idx = 0u; idx < count; ++idx) {
             i[idx] = 0.0f;
@@ -1621,8 +1620,10 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
     }
 
     base_layers = alc_base_limiter(&base_layer);
-    tx_ramp     = s_tx_ramp.tx_ramp;
-    g_base_rel  = base_layers * tx_ramp;
+    ramp_from   = s_tx_ramp.applied;
+    ramp_to     = s_tx_ramp.tx_ramp;
+    ramp_step   = (ramp_to - ramp_from) / count_f;
+    ramp_mid    = 0.5f * (ramp_from + ramp_to);
     out_base    = k_mod * s_band_state.level_scale * g_cal;
     target_w    = (float)s_setpoint.limit_mw * 0.001f;
     k_used      = alc_k_used();
@@ -1645,7 +1646,11 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
         float g_req_del;
         float g_fast_eff;
         float g_rel;
+        float g_rel_base;
         float g_total;
+        float g_total_base;
+        float ramp;
+        float p_base_out;
 
         if (g_req_new < s_tx_f.g_smooth) {
             s_tx_f.g_smooth += s_tx_f.fast_attack_alpha *
@@ -1683,11 +1688,17 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
         if (g_fast_eff < g_fast_min) {
             g_fast_min = g_fast_eff;
         }
+        ramp = ramp_from + ramp_step * (float)(idx + 1u);
         g_rel = g_fast_eff;
-        if (g_base_rel < g_rel) {
-            g_rel = g_base_rel;
+        if (base_layers * ramp < g_rel) {
+            g_rel = base_layers * ramp;
         }
-        g_total = g_cal * g_rel;
+        g_rel_base = g_fast_eff;
+        if (base_layers < g_rel_base) {
+            g_rel_base = base_layers;
+        }
+        g_total      = g_cal * g_rel;
+        g_total_base = g_cal * g_rel_base;
 
         i[idx] = di * out_base * g_rel;
         q[idx] = dq * out_base * g_rel;
@@ -1700,17 +1711,24 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
                 pred_peak_sq = p_pred_out;
             }
         }
+        p_base_out = p_del * g_total_base * g_total_base;
+        if (p_base_out > pred_peak_base_sq) {
+            pred_peak_base_sq = p_base_out;
+        }
         out_gain_sum += g_total;
         out_rel_sum  += g_rel;
     }
+    s_tx_ramp.applied = ramp_to;
 
     /* Everything below works in the power domain: iq_pow_pk is the emitted block
      * peak power and iq_pow_avg_blk its mean power, both read straight from the
-     * delayed IQ sums (i*i + q*q) with no sqrt. */
+     * delayed IQ sums (i*i + q*q) with no sqrt. The ramp probe model uses the
+     * block-midpoint ramp so a sample-interpolated edge stays time-aligned. */
     iq_pow_pk      = peak_sq;
     iq_pow_avg_blk = sum_sq / count_f;
     s_measure.iq_pow_pk    = iq_pow_pk;
-    s_measure.drive_pow_pk = k_mod * k_mod * pred_peak_sq;
+    s_measure.drive_pow_pk = k_mod * k_mod * pred_peak_base_sq *
+                             ramp_mid * ramp_mid;
 
     /* Arm the soft-start ramp on the first emitted block that carries drive, as
      * the look-ahead line holds one block before the signal reaches the output. */
@@ -1870,7 +1888,7 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
     out->ramp_s_f       = s_ramp_info.s_f;
     out->ramp_ripple    = s_ramp_info.ripple;
     out->ramp_env_ok    = s_ramp_info.env_ok;
-    out->ramp_probed    = !s_bypass && !s_tune.active;
+    out->ramp_probed    = !alc_bypass_active_locked() && !s_tune.active;
     out->ramp_tau       = s_ramp_info.tau;
     out->ramp_floor     = s_ramp_info.floor;
     out->ramp_run       = s_ramp_info.run;

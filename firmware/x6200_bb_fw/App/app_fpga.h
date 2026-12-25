@@ -19,4 +19,5 @@
 int  App_Fpga_Init(const DrvFpgaCalib *calib);
 void App_Fpga_SetRxFrequency(uint32_t freq_hz);
 void App_Fpga_SetTxFrequency(uint32_t freq_hz);
+void App_Fpga_TxFlush(void);
 void App_Fpga_SetSampleRate(uint8_t fftdec);

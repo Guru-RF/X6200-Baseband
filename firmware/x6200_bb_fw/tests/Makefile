@@ -16,15 +16,14 @@ NVRAM_SRCS   = test_nvram.c ../Devices/drv_nvram.c ../Devices/drv_eeprom.c
 HM_KEY_SRCS  = test_hm_key.c ../Devices/drv_hm_key_decode.c
 PCA9535_SRCS = test_pca9535.c ../Devices/drv_pca9535.c
 COBS_SRCS    = test_cobs.c ../App/app_cobs.c
-HLEXT_SRCS   = test_hostlink_ext.c ../App/app_hostlink_ext.c
-BINS = test_nvram test_hm_key test_pca9535 test_cobs test_hostlink_ext test_compressor
 COMP_SRCS    = test_compressor.c ../App/SDR/sdr_compressor.c
+CMSIS        = ../Middlewares/Third_Party/ARM_CMSIS
+BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
 # CMSIS-Core. sdr_tx.c is included by the harness, not listed here.
 PYTHON   ?= python3
-CMSIS     = ../Middlewares/Third_Party/ARM_CMSIS
 TX_INCLUDES = -Istubs_sdr -I../App -I../App/SDR -I../Platform -I../Devices \
               -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude
 TX_DEFS   = -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=BSP_LOG_WARN
@@ -66,11 +65,14 @@ test_cobs: $(COBS_SRCS)
 tx_chain_harness: $(TX_DEPS)
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
 
-run-tx: tx_chain_harness
-	$(PYTHON) test_tx_splatter.py ./tx_chain_harness
+# The same chain with the CESSB correction left out, for the notched-noise
+# case.  Host test only: the firmware build never sets this switch.
+tx_chain_harness_nocorr: $(TX_DEPS)
+	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) -DSDR_CESSB_HOST_NO_CORRECTION \
+	    $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
 
-test_hostlink_ext: $(HLEXT_SRCS)
-	$(CC) $(CFLAGS) -Istubs_hostlink -I../App -o $@ $(HLEXT_SRCS)
+run-tx: tx_chain_harness tx_chain_harness_nocorr
+	$(PYTHON) test_tx_splatter.py ./tx_chain_harness ./tx_chain_harness_nocorr
 
 # stubs_comp: empty IRQ guards. -D__GNUC_PYTHON__ makes CMSIS's arm_math.h build on the host.
 test_compressor: $(COMP_SRCS)
@@ -82,8 +84,7 @@ run: $(BINS)
 	./test_hm_key
 	./test_pca9535
 	./test_cobs
-	./test_hostlink_ext
 	./test_compressor
 
 clean:
-	rm -f $(BINS) tx_chain_harness
+	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr

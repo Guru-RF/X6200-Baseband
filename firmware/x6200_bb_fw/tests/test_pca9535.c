@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "bsp_i2c_bus.h"
+#include "bsp_log.h"
 #include "drv_pca9535.h"
 
 static uint32_t s_now;
@@ -63,6 +64,13 @@ uint32_t Bsp_Time_GetMs(void) {
 
 void Bsp_Time_DelayMs(uint32_t ms) {
     (void)ms;
+}
+
+int Bsp_Log_Print(BspLogLevel level, const char *tag, const char *fmt, ...) {
+    (void)level;
+    (void)tag;
+    (void)fmt;
+    return 0;
 }
 
 int main(void) {

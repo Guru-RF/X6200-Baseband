@@ -12,7 +12,7 @@ stage:
   - how much of the time the ALC was limiting, and how deep.
 
 Levels are the peak of the modulator audio in dBFS, 0 dBFS = unity.  CESSB
-adds its level setting (2 dB by default) on top.
+adds up to its level setting (2 dB by default) and limits sustained drive.
 
 What the checks protect: with CESSB on, its output peak must stay under the
 ALC feed-forward ceiling (120 % of the setpoint power, +0.79 dB), so that the
@@ -22,6 +22,17 @@ adjacent channels (the "CESSB off" rows above 0 dBFS show it).
 
 Section 3 repeats the level sweep measured on the bench.  Its v1.2.4 lines
 are what this harness gave for the unchanged v1.2.4 sources.
+
+Section 5 is G. Dyuldin's notched-noise method (Guru-RF/X6200-Baseband#1,
+2026-12-22): noise over 300..2700 Hz with nothing in 1200..1800 Hz, at one
+input level with CESSB off (the reference), with CESSB on, and with CESSB at
+2 dB but its correction left out (tx_chain_harness_nocorr, built with a switch
+the firmware build never sets).  It reports the adjacent power and what is
+left in the notch.  It is the baseband I/Q on the host like everything here,
+not his PA comparison at 4 W, which is a bench measurement.
+
+Section 6 applies the section 3 line-in model to the same noise and speech
+at the 0.1 W USB settings. Here 0 dBFS refers to the source before the ADC.
 
 Software plane only.  The PA model is linear and the detector is ideal apart
 from its delay and floor: the figures say what the firmware does to the I/Q
@@ -62,6 +73,19 @@ V124_BENCH = {(1, -6): (-84.4, -66.2, 11.80, -12.64),
               (1, 0): (-40.4, -42.0, 8.28, -7.48),
               (0, 0): (-53.3, -53.5, 9.76, -8.97),
               (0, -2): (-84.4, -65.0, 11.34, -10.69)}
+
+# Section 5.  One input level for every run: at 0 dBFS the reference (CESSB
+# off) peaks at the setpoint without the ALC limiting, as his reference drives
+# the PA to a set power.  6 dB is the highest CESSB level the firmware takes.
+NOTCH_BAND_HZ = (300.0, 2700.0)
+NOTCH_HZ = (1200.0, 1800.0)
+NOTCH_LEVEL_DBFS = 0
+NOTCH_CESSB_DB = (2.0, 6.0)
+# Gates on CESSB on at 2 dB: what is left in the notch stays at -30 dB or
+# deeper (a regression floor, see the check), and the adjacent power stays at
+# least 20 dB under the same run without the correction.
+NOTCH_FLOOR_DB = -30.0
+NOTCH_CORRECTION_MARGIN_DB = 20.0
 
 
 def speech_like(fs, n, low, high):
@@ -106,6 +130,21 @@ def speech_like(fs, n, low, high):
 def two_tone(f1, f2):
     t = np.arange(N_IN) / FS_IN
     x = np.cos(2 * np.pi * f1 * t) + np.cos(2 * np.pi * f2 * t)
+    return x / np.max(np.abs(x))
+
+
+def notched_noise(fs, n, band, notch, seed=1):
+    """Deterministic noise with unit peak, exactly n-periodic.
+
+    Every FFT bin in the band and outside the notch has the same amplitude and
+    a random phase (fixed seed); every other bin is zero.  The notch is empty
+    at the input, so whatever the chain leaves in it, the chain made.
+    """
+    freqs = np.fft.rfftfreq(n, 1 / fs)
+    loaded = (((freqs >= band[0]) & (freqs < notch[0])) |
+              ((freqs > notch[1]) & (freqs <= band[1])))
+    phase = np.random.default_rng(seed).random(freqs.size)
+    x = np.fft.irfft(np.where(loaded, np.exp(2j * np.pi * phase), 0), n)
     return x / np.max(np.abs(x))
 
 
@@ -175,6 +214,36 @@ def measure(z, fs):
                 avg=10 * np.log10(mean), peak=20 * np.log10(peak))
 
 
+def tapered_notch_db(z, fs):
+    """Notch depth of a short slice. A raw FFT leaks the band into the notch
+    unless the slice is an integer number of periods, which the early window
+    is not. The 10 % taper is the one the radio reduction uses."""
+    n = len(z)
+    m = max(1, n // 10)
+    w = np.ones(n)
+    t = np.arange(m)
+    w[:m] = 0.5 - 0.5 * np.cos(np.pi * t / m)
+    w[-m:] = w[:m][::-1]
+    freqs = np.fft.fftfreq(n, 1 / fs)
+    power = np.abs(np.fft.fft(z * w)) ** 2
+    (low, high), (n_low, n_high) = NOTCH_BAND_HZ, NOTCH_HZ
+    notch = (freqs >= n_low) & (freqs <= n_high)
+    loaded = (((freqs >= low) & (freqs < n_low)) |
+              ((freqs > n_high) & (freqs <= high)))
+    return 10 * np.log10(power[notch].mean() / power[loaded].mean() + 1e-30)
+
+
+def notch_db(z, fs):
+    """Power per Hz in the notch relative to the loaded part of the band (USB)."""
+    freqs = np.fft.fftfreq(len(z), 1 / fs)
+    power = np.abs(np.fft.fft(z)) ** 2
+    (low, high), (n_low, n_high) = NOTCH_BAND_HZ, NOTCH_HZ
+    notch = (freqs >= n_low) & (freqs <= n_high)
+    loaded = (((freqs >= low) & (freqs < n_low)) |
+              ((freqs > n_high) & (freqs <= high)))
+    return 10 * np.log10(power[notch].mean() / power[loaded].mean() + 1e-30)
+
+
 def row(label, m, gain=None):
     text = (f'{label:40s} {m["opp"]:7.1f} {m["up"]:7.1f} {m["papr"]:6.2f} '
             f'{m["avg"]:7.2f} {m["peak"]:6.2f}')
@@ -187,11 +256,15 @@ HEADER = (f'{"":40s} {"opp":>7s} {"upper":>7s} {"PAPR":>6s} {"avg":>7s} {"peak":
           f'  {"ALC limiting":>13s}\n'
           f'{"":40s} {"dBc":>7s} {"dBc":>7s} {"dB":>6s} {"dB":>7s} {"dB":>6s}'
           f'  {"time":>6s} {"min dB":>6s}')
+NOTCH_HEADER = (HEADER.split('\n')[0] + f' {"notch":>7s}\n'
+                + HEADER.split('\n')[1] + f' {"dB":>7s}')
 
 
 def main():
     exe = sys.argv[1] if len(sys.argv) > 1 else './tx_chain_harness'
     harness = Harness(exe)
+    # tx_chain_harness_nocorr: CESSB without its correction (section 5 only).
+    harness_nocorr = Harness(sys.argv[2]) if len(sys.argv) > 2 else None
     failures = []
 
     def check(ok, text):
@@ -290,6 +363,136 @@ def main():
     print(f'\n4. Key-down after a full-level transmission: leftover peak at the '
           f'CESSB output {stale:.6f}')
     check(stale == 0.0, f'CESSB state survives the end of a transmission: {stale:.4f}')
+
+    # 5. Notched noise, G. Dyuldin's method: baseband I/Q on the host.
+    print(f'\n5. Notched noise {NOTCH_BAND_HZ[0]:.0f}..{NOTCH_BAND_HZ[1]:.0f} Hz, '
+          f'notch {NOTCH_HZ[0]:.0f}..{NOTCH_HZ[1]:.0f} Hz, {NOTCH_LEVEL_DBFS:+d} dBFS, '
+          f'after the ALC.\n   Baseband, host only: not the PA test (the PA is '
+          f'linear here).  notch: power per Hz left in the notch, re the band.')
+    print(NOTCH_HEADER)
+    noise = notched_noise(FS_IN, N_IN, NOTCH_BAND_HZ, NOTCH_HZ)
+    cases = [('CESSB off (reference)', harness, dict(cessb=0), False)]
+    cases += [(f'CESSB on, {lv:g} dB', harness, dict(cessb=1, level=lv), lv == 2.0)
+              for lv in NOTCH_CESSB_DB]
+    if harness_nocorr is not None:
+        cases.append(('CESSB 2 dB, correction off', harness_nocorr,
+                      dict(cessb=1, level=2.0), False))
+    on = bare = None
+    for label, runner, keys, gated in cases:
+        taps = runner.run_periodic(noise, NOTCH_LEVEL_DBFS, alc=1, **keys)
+        post = measure(taps['alc48'], FS)
+        notch = notch_db(taps['alc48'], FS)
+        print(row(label, post, taps['gain']) + f' {notch:7.1f}')
+        if runner is harness_nocorr:
+            bare = post
+        if not gated:
+            continue
+        on = post
+        label = f'notched noise, {label}'
+        # As speech in section 2: untouched by the ALC, the same adjacent limit.
+        check(taps['gain'].min() > 0.995,
+              f'{label}: ALC limited by {20 * np.log10(taps["gain"].min()):.2f} dB')
+        check(post['opp'] < -65 and post['up'] < -60,
+              f'{label}: adjacent power {post["opp"]:.1f} / {post["up"]:.1f} dBc')
+        # A regression floor (-35.1 dB measured), not the 55 dB stopband of the
+        # CESSB correction filter: that stopband starts outside the TX passband
+        # and the notch is inside it, so what is left in the notch is clipping
+        # distortion.
+        check(notch <= NOTCH_FLOOR_DB,
+              f'{label}: {notch:.1f} dB left in the notch, floor '
+              f'{NOTCH_FLOOR_DB:.1f} dB')
+    if harness_nocorr is None:
+        print('   (no tx_chain_harness_nocorr given: correction-off run skipped)')
+    # The correction is what keeps CESSB out of the adjacent channels.
+    if bare is None:
+        check(False, 'notched noise: no correction-off run to compare CESSB on with')
+    else:
+        check(on['opp'] <= bare['opp'] - NOTCH_CORRECTION_MARGIN_DB and
+              on['up'] <= bare['up'] - NOTCH_CORRECTION_MARGIN_DB,
+              f'notched noise, CESSB on, 2 dB: adjacent power {on["opp"]:.1f} / '
+              f'{on["up"]:.1f} dBc, less than {NOTCH_CORRECTION_MARGIN_DB:.0f} dB under '
+              f'the run without the correction ({bare["opp"]:.1f} / {bare["up"]:.1f} dBc)')
+
+    # 6. The line input can hit the ADC rails before the modulator. Use the
+    # existing bench calibration, independently of the ideal section 5 case.
+    print(f'\n6. Host line-in, 0 dBFS +{BENCH_GAIN_DB} dB, ADC limiting, '
+          '14.1 MHz USB, 100..2900 Hz, 0.1 W')
+    print('   Last 2 s of 6 s. Opposite, upper and PAPR after ALC. Notch at each I/Q tap.')
+    print(f'{"":28s} {"opp":>7s} {"upper":>7s} {"PAPR":>6s} {"avg":>7s}'
+          f' {"iq12":>7s} {"iq48":>7s} {"alc48":>7s}')
+    line_in = dict(low=100, high=2900, freq=14100000, power=0.1, alc=1)
+    for name, stimulus in (('noise', noise), ('speech', speech)):
+        for lv in (0, *NOTCH_CESSB_DB):
+            taps = harness.run_periodic(stimulus, BENCH_GAIN_DB, adc_clip=True,
+                                        cessb=int(lv > 0), level=lv, **line_in)
+            post = measure(taps['alc48'], FS)
+            label = f'{name}, CESSB ' + (f'+{lv:g} dB' if lv else 'off')
+            line = (f'{label:28s} {post["opp"]:7.1f} {post["up"]:7.1f}'
+                    f' {post["papr"]:6.2f} {post["avg"]:7.2f}')
+            if name == 'noise':
+                for tap, rate in (('iq12', 12000), ('iq48', FS), ('alc48', FS)):
+                    depth = notch_db(taps[tap], rate)
+                    line += f' {depth:7.1f}'
+                    check(depth <= NOTCH_FLOOR_DB,
+                          f'line-in {label}: notch {depth:.1f} dB at {tap}, '
+                          f'floor {NOTCH_FLOOR_DB:.1f} dB')
+            print(line)
+            if not lv:
+                reference = post
+                continue
+            # At 0.1 W the model stays at its cold calibration gain. Check
+            # for gain modulation instead of comparing that gain to unity.
+            check(np.ptp(taps['gain']) < 0.001, f'line-in {label}: ALC gain varied')
+            check(post['opp'] < -65 and post['up'] < (-60 if name == 'noise' else -55),
+                  f'line-in {label}: adjacent power {post["opp"]:.1f} / '
+                  f'{post["up"]:.1f} dBc')
+            if name == 'noise':
+                # Backing off continuous drive costs power. Preserve some
+                # crest reduction and reject a blanket attenuation fix.
+                check(post['papr'] < reference['papr'] - 0.5 and
+                      post['avg'] > reference['avg'] - 2,
+                      f'line-in {label}: lost crest benefit or excessive backoff')
+            else:
+                check(reference['papr'] - post['papr'] > (2 if lv == 2 else 3.5),
+                      f'line-in {label}: lost speech crest reduction')
+                check(post['avg'] - reference['avg'] > (1 if lv == 2 else 3),
+                      f'line-in {label}: lost speech power gain')
+
+    # A quiet signal immediately after re-key must get its full boost even
+    # when the previous transmission ended with sustained gain reduction.
+    loud = np.clip(upsample2(noise) * 10 ** (BENCH_GAIN_DB / 20), -1, 1)
+    quiet = 0.2 * tone
+    fresh = harness.run(quiet, level=6, **line_in)['iq12']
+    keyed = harness.run(np.concatenate((loud, loud, quiet)), level=6,
+                        rekey=2 * len(loud) / FS, **line_in)
+    first, second = np.split(keyed['alc48'][:2 * len(loud)], 2)
+    settled = notch_db(second, FS)
+    # The radio's early window is 0.8..1.3 s. The whole first period still
+    # contains the 560 ms before the catch, and that short fill dominates a
+    # power average, so gate the same slice the radio measures.
+    early = tapered_notch_db(first[int(0.8 * FS):int(1.3 * FS)], FS)
+    off_early = tapered_notch_db(
+        harness.run(loud, level=6, cessb=0, **line_in)['alc48'][int(0.8 * FS):int(1.3 * FS)], FS)
+    print(f'   Noise +6 dB, 0.8..1.3 s {early:.1f} dB, '
+          f'off {off_early:.1f} dB, second period {settled:.1f} dB')
+    # A half-second tapered slice bottoms out near -24 dB even when the
+    # periodic measurement is -34. Compare with CESSB off on the same slice:
+    # the pre-catch fill is about 10 dB worse than off.
+    check(early <= off_early + 3.0, 'line-in: early window still fills the notch')
+    check(settled <= NOTCH_FLOOR_DB, 'line-in: drive did not settle by the second period')
+    # The radio is quiet for about 0.3 s after key-down, and the capture
+    # starts at 0.8 s. The hole has to match CESSB off on that same slice.
+    delayed = np.concatenate((np.zeros(int(0.3 * FS), dtype=loud.dtype), loud))
+    sl = slice(int(0.8 * FS), int(1.3 * FS))
+    held_db = tapered_notch_db(harness.run(delayed, level=6, **line_in)['alc48'][sl], FS)
+    held_off = tapered_notch_db(
+        harness.run(delayed, level=6, cessb=0, **line_in)['alc48'][sl], FS)
+    print(f'   Noise +6 dB after 0.3 s silence, 0.8..1.3 s {held_db:.1f} dB, '
+          f'off {held_off:.1f} dB')
+    check(held_db <= held_off + 3.0,
+          'line-in: quiet key-down still fills the notch')
+    check(np.max(np.abs(keyed['iq12'][-len(fresh):] - fresh)) < 1e-5,
+          'line-in: sustained drive reduction carried over to the next transmission')
 
     if failures:
         print('\nFAIL')

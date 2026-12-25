@@ -230,7 +230,7 @@ int Drv_Charger_Init(void) {
         return rc;
     }
 
-    /* Charge voltage: 8704 mV -> code 0x220 in bits [15:4]. */
+    /* Charge voltage: 2S end-of-charge cap above, code in bits [15:4]. */
     code = (uint16_t)(BQ24725_CHG_VOLTAGE_CODE_MV(DRV_CHARGER_CHG_VOLTAGE_MV)
                       << BQ24725_CHG_VOLTAGE_SHIFT);
     rc = charger_write_word(BQ24725_REG_CHARGE_VOLTAGE, code);

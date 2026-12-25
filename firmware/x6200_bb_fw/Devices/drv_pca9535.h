@@ -32,11 +32,12 @@
 
 /*
  * Non-blocking pulse sequence. The owner fills addr7, mask, values, count and
- * step_ms; the runner owns phase, deadline, retry and active. The runner never
- * copies or interprets the values, so several owners can share an address as
- * long as their masks are disjoint. A failed write retries the current phase
- * without advancing, so an incomplete latching sequence is never reported as
- * applied.
+ * step_ms; the runner owns phase, deadline, retry, failed and active. The runner
+ * never copies or interprets the values, so several owners can share an address
+ * as long as their masks are disjoint. A failed write retries the current phase
+ * without advancing, up to a bounded per-sequence timeout; a failed sequence is
+ * deactivated and reported so the owner can lock out TX instead of waiting for
+ * an expander that does not acknowledge.
  */
 typedef struct {
     uint8_t         addr7;
@@ -46,8 +47,10 @@ typedef struct {
     uint8_t         step_ms;
     uint8_t         phase;
     uint32_t        deadline;
+    uint32_t        start_ms;
     uint16_t        retry;
     bool            active;
+    bool            failed;
 } DrvPca9535Sequence;
 
 int  Drv_Pca9535_Init(void);
@@ -59,3 +62,4 @@ int  Drv_Pca9535_Retry(uint8_t addr7);
 int  Drv_Pca9535_SequenceStart(DrvPca9535Sequence *seq);
 int  Drv_Pca9535_SequenceTick(DrvPca9535Sequence *seq);
 bool Drv_Pca9535_SequenceBusy(const DrvPca9535Sequence *seq);
+bool Drv_Pca9535_SequenceFailed(const DrvPca9535Sequence *seq);

@@ -12,6 +12,12 @@ typedef enum {
     APP_RADIO_MODE_OFF
 } AppRadioMode;
 
+typedef enum {
+    APP_RADIO_TUNE_CARRIER_OFF = 0, /* ramp down to zero */
+    APP_RADIO_TUNE_CARRIER_ON,      /* ramp up to full level */
+    APP_RADIO_TUNE_CARRIER_BLANK    /* hard zero, envelope reset */
+} AppRadioTuneCarrierState;
+
 /* Silence published at the output while the RX/TX switch (pin diodes) settles
  * after entering TX: the transition ends by then and the FPGA switch adds its
  * own delay, so the signal reaches the air clear of the step. Single source of
@@ -23,8 +29,19 @@ typedef enum {
 #define APP_RADIO_TX_RELAY_SETTLE_MS 120u
 
 int          App_Radio_Init(void);
+/*
+ * Normal TX -> RX goes through a graceful exit (output ramp, staging drain,
+ * transport delay) and keeps GetRadioMode() == TX until the RX commit
+ * completes. Emergency paths (EmergencyTxOff, ForceRx, power-off, IAP, faults)
+ * bypass it and kill RF immediately.
+ */
 int          App_Radio_SetRadioMode(AppRadioMode mode);
 AppRadioMode App_Radio_GetRadioMode(void);
+/* True while a normal TX exit is in progress (radio still reports TX). */
+bool         App_Radio_TxExitPending(void);
+/* Abort a pending graceful exit before the RX commit: the ramp returns to
+ * unity and TX stays keyed. Main-loop context. */
+void         App_Radio_CancelTxExit(void);
 
 /* Frames (48 kHz) the CW keyer must still hold the start of the first element
  * after requesting TX: the relay/analog path settle window when the LPF band
@@ -36,6 +53,10 @@ uint32_t App_Radio_TxSettleRemainingFrames(void);
  * never shorten it. Used at TX entry for the switch settle and for a band-change
  * relay settle. Safe from any context. */
 void App_Radio_TxMuteMs(uint32_t ms);
+
+/* Hold the TX output at zero until explicitly released (idempotent). Used by
+ * the ATU relay sequence; does not block TX exit or emergency RF kill. */
+void App_Radio_TxMuteHold(bool hold);
 
 /* Apply the speaker enable policy: headphones disconnected -> speaker on,
  * headphones connected -> speaker follows the host spmode setting. Debounces
@@ -65,9 +86,16 @@ void App_Radio_TxPublish(float *i, float *q, uint32_t count);
  * non-zero. Call once per second from housekeeping (main context). */
 void App_Radio_LogTxDrops(void);
 
+/* ISR-safe immediate TX kill: request the FPGA RX branch and force the PA
+ * power, bias enable, T/R relays and ACC TRX to the safe RX/off state. Leaves
+ * the mode unchanged and marks an emergency RX for the main loop. */
+void App_Radio_EmergencyTxOff(void);
+/* Read and clear the emergency RX request. Main loop context. */
+bool App_Radio_TakeEmergencyRx(void);
+
 /*
  * Winner of the PTT arbitration, pushed by app_ptt whenever it changes (the
- * first source to request TX, held until every source is released). The radio
+ * highest-priority active source, recomputed on flags/mode changes). The radio
  * derives the TX audio input from it and inhibits the TX signal path for a
  * calibration request so the PA is keyed without a signal.
  */
@@ -76,11 +104,11 @@ void App_Radio_SetTxSource(AppPttSource source);
 /*
  * Tune carrier: when the TX source is APP_PTT_SOURCE_ATU_TUNE or
  * APP_PTT_SOURCE_SWR_SCAN the TX branch generates a steady carrier
- * (I = envelope, Q = 0) with a ramp instead of the modulator. on = false runs
- * the envelope down (the blank used while ATU relays switch, so no RF is emitted
- * during a relay pulse). Safe from any context.
+ * (I = envelope, Q = 0) with a ramp instead of the modulator. OFF ramps down,
+ * ON ramps up (the relay blank), BLANK resets the envelope and emits zeros
+ * immediately (SWR scan outside permitted TX ranges). Safe from any context.
  */
-void App_Radio_SetTuneCarrier(bool on);
+void App_Radio_SetTuneCarrier(AppRadioTuneCarrierState state);
 
 /*
  * Tandem-match ADC calibration carrier: when the TX source is

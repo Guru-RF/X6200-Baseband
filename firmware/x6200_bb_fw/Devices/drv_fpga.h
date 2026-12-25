@@ -53,6 +53,10 @@
  *                               transmitting).
  *  Drv_Fpga_TxWrite()          — publish Q1.31 TX I/Q into the staging ring;
  *                               returns the number of samples accepted.
+ *  Drv_Fpga_TxFlush()          — drop unread TX staging data (read pointer =
+ *                               write pointer) without resetting the module;
+ *                               for an in-band retune while a TX branch stays
+ *                               selected.
  *  Drv_Fpga_TickCount()        — PE10 ticks since the last read (read-and-clear).
  *  Drv_Fpga_SampleCount()      — samples since the last read (read-and-clear):
  *                               M per tick in RX, one per tick in TX.
@@ -249,4 +253,9 @@ uint32_t Drv_Fpga_GetStreamGeneration(void);
  * Do not call from the PE10 ISR.
  */
 uint32_t Drv_Fpga_TxWrite(const int32_t *i, const int32_t *q, uint32_t count);
+/* Drop unread TX staging samples; safe from main-loop and I2S ISR contexts,
+ * not from the PE10 ISR. */
+void     Drv_Fpga_TxFlush(void);
+/* Number of staged TX samples not yet emitted by the PE10 tick. */
+uint32_t Drv_Fpga_TxPending(void);
 

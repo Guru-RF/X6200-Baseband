@@ -10,7 +10,9 @@
 #define ATU_RELAY_ADDR_SW 0x21u
 
 /* Fill masks that energize every coil of one L/C bank before the code is
- * latched; bits outside the bank stay zero. */
+ * latched; bits outside the bank stay zero. The bank latch lines are P0.0 (L)
+ * and P0.7 (C), so the sequence masks include them and the two masks stay
+ * disjoint on the shared expander. */
 #define ATU_RELAY_L_FILL 0x007Eu
 #define ATU_RELAY_C_FILL 0x3F00u
 
@@ -27,8 +29,8 @@ typedef struct {
 } AtuRelayGroupCfg;
 
 static const AtuRelayGroupCfg s_cfg[DRV_ATU_GROUP_COUNT] = {
-    [DRV_ATU_GROUP_L]      = { ATU_RELAY_ADDR_LC, 0x007Eu, 4u, ATU_RELAY_LC_STEP_MS },
-    [DRV_ATU_GROUP_C]      = { ATU_RELAY_ADDR_LC, 0x3F00u, 4u, ATU_RELAY_LC_STEP_MS },
+    [DRV_ATU_GROUP_L]      = { ATU_RELAY_ADDR_LC, 0x007Fu, 4u, ATU_RELAY_LC_STEP_MS },
+    [DRV_ATU_GROUP_C]      = { ATU_RELAY_ADDR_LC, 0x3F80u, 4u, ATU_RELAY_LC_STEP_MS },
     [DRV_ATU_GROUP_SWITCH] = { ATU_RELAY_ADDR_SW, 0x0007u, 2u, ATU_RELAY_SW_STEP_MS },
     [DRV_ATU_GROUP_ON]     = { ATU_RELAY_ADDR_SW, 0x0007u, 2u, ATU_RELAY_SW_STEP_MS },
 };
@@ -42,6 +44,7 @@ static int16_t     s_cached[DRV_ATU_GROUP_COUNT];
 static int16_t     s_want[DRV_ATU_GROUP_COUNT];
 
 static bool          s_busy;
+static bool          s_fault;
 static DrvAtuGroup   s_active;
 static uint8_t       s_sel;
 static uint16_t      s_values[4];
@@ -167,7 +170,7 @@ static void atu_relay_start_next(void) {
 }
 
 void Drv_AtuRelay_Request(DrvAtuGroup g, uint8_t sel) {
-    if (g >= DRV_ATU_GROUP_COUNT) {
+    if (g >= DRV_ATU_GROUP_COUNT || s_fault) {
         return;
     }
 
@@ -201,12 +204,31 @@ bool Drv_AtuRelay_Busy(void) {
     return s_busy;
 }
 
+bool Drv_AtuRelay_IsFault(void) {
+    return s_fault;
+}
+
+void Drv_AtuRelay_ClearFault(void) {
+    s_fault = false;
+}
+
 void Drv_AtuRelay_Tick(void) {
     if (!s_busy) {
         return;
     }
     (void)Drv_Pca9535_SequenceTick(&s_seq);
     if (Drv_Pca9535_SequenceBusy(&s_seq)) {
+        return;
+    }
+    if (Drv_Pca9535_SequenceFailed(&s_seq)) {
+        /* The driver already bounded retries; keep the cache poisoned and stop
+         * dispatching further pulses until the owner clears the fault. */
+        s_cached[s_active] = -1;
+        s_busy             = false;
+        s_fault            = true;
+        for (uint8_t g = 0u; g < DRV_ATU_GROUP_COUNT; ++g) {
+            s_want[g] = -1;
+        }
         return;
     }
 
@@ -234,7 +256,9 @@ int Drv_AtuRelay_Init(void) {
         s_want[i]   = -1;
     }
     s_busy        = false;
+    s_fault       = false;
     s_seq.active  = false;
+    s_seq.failed  = false;
     s_seq.phase   = 0u;
     s_seq.retry   = 0u;
     return 0;

@@ -57,6 +57,12 @@ against an external ammeter, keying the PA with `t` (the transmitter is driven
 without a signal). The values are volatile until saved with `s`; saving writes
 them to NVRAM.
 
+The calibration copy loaded from NVRAM and all host/calibration updates map the
+unset marker `0xFFFF` in a bias field to zero. Bias fields in the host
+calibration area are accepted only as complete 16-bit fields. While a driven TX
+is active, bias value and off-bit updates are refused; they remain allowed in RX
+and in signal-inhibited calibration TX.
+
 ## ALC (transmit level) mode (`a`)
 
 | Key | Action |
@@ -71,8 +77,8 @@ them to NVRAM.
 While transmitting, the mode prints the level, the learned transfer and slow
 gain, the measured forward power, the setpoint and the PA temperature once per
 second. The level adjusts the per-band drive; the meter correction compensates
-the frequency response of the tandem-match detector so the displayed power
-matches the true power. The correction is referenced to the 40 m detector
+the frequency response of the tandem-match detector in the voltage domain so the
+displayed power matches the true power. The correction is referenced to the 40 m detector
 response (40 m is zero): a band that reads slightly high carries a small
 negative correction, and the high bands carry a positive one.
 
@@ -118,4 +124,8 @@ second. `p` prints the current window, `r` resets it and `q` leaves the mode.
 - Bias and level changes are held in RAM until saved. Only the bias mode has its
   own save key (`s`); the ALC level and meter correction stay in RAM and are
   persisted through the host's calibration save path.
-- Saving writes to the board EEPROM. Do not power off in the middle of a save.
+- Host-provided ATU network changes and ATU on/off switches are performed under
+  a TX mute hold when keyed; emergency RF kill always bypasses that hold.
+- Saving writes to the board EEPROM. A save that is already running completes
+  before the power-off sequence continues, and a new save is refused once
+  power-off has been requested.

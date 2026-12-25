@@ -26,7 +26,7 @@ void App_Nvram_SetChargeEnabled(bool enabled);
 
 /*
  * Persist the current charger-enable preference to NVPARAM (magic + chge +
- * CRC-8). Blocking EEPROM write; called from the TIM6 power-off sequence.
+ * CRC-8). Blocking EEPROM write; called from the main-loop power-off phase.
  */
 int App_Nvram_ChargeSave(void);
 

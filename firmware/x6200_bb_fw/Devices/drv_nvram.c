@@ -1,5 +1,8 @@
 #include "drv_nvram.h"
 
+#include <string.h>
+
+#include "bsp_memory.h"
 #include "drv_eeprom.h"
 
 _Static_assert(DRV_NVRAM_SETTINGS_OFFSET + DRV_NVRAM_SETTINGS_LEN <=
@@ -15,6 +18,10 @@ _Static_assert(DRV_NVRAM_CALIB_MARK_OFFSET < DRV_NVRAM_CALIB_LEN,
                "calibration marker lies outside the region");
 _Static_assert(DRV_NVRAM_CALIB_VER_OFFSET < DRV_NVRAM_CALIB_LEN,
                "calibration version marker lies outside the region");
+_Static_assert(DRV_NVRAM_CALIB_VER_OFFSET == DRV_NVRAM_CALIB_MARK_OFFSET + 1u,
+               "calibration markers must be contiguous");
+
+static uint8_t s_settings_tmp[DRV_NVRAM_SETTINGS_LEN] BSP_RAM_D1_BSS;
 
 uint8_t Drv_Nvram_Crc8(const uint8_t *data, size_t len, uint8_t init) {
     uint8_t crc = init;
@@ -35,26 +42,33 @@ int Drv_Nvram_SettingsRead(uint8_t *buf) {
     if (buf == 0) {
         return DRV_NVRAM_ERR_ARG;
     }
-    const int rc = Drv_Eeprom_Read(DRV_NVRAM_SETTINGS_OFFSET, buf,
+    const int rc = Drv_Eeprom_Read(DRV_NVRAM_SETTINGS_OFFSET, s_settings_tmp,
                                    DRV_NVRAM_SETTINGS_LEN);
-    return rc == 0 ? 0 : DRV_NVRAM_ERR_BUS;
+    if (rc != 0) {
+        return DRV_NVRAM_ERR_BUS;
+    }
+    memcpy(buf, s_settings_tmp, DRV_NVRAM_SETTINGS_LEN);
+    return 0;
 }
 
 int Drv_Nvram_CalibRead(DrvNvramCalib *calib) {
     if (calib == 0) {
         return DRV_NVRAM_ERR_ARG;
     }
-    const int rc = Drv_Eeprom_Read(DRV_NVRAM_CALIB_OFFSET, (uint8_t *)calib,
+
+    DrvNvramCalib tmp;
+    const int rc = Drv_Eeprom_Read(DRV_NVRAM_CALIB_OFFSET, (uint8_t *)&tmp,
                                    DRV_NVRAM_CALIB_LEN);
     if (rc != 0) {
         return DRV_NVRAM_ERR_BUS;
     }
     /* The markers carry the version; a mismatch means the block is not a
      * valid per-unit calibration image. */
-    if (calib->version_marker != DRV_NVRAM_CALIB_MARK ||
-        calib->version != DRV_NVRAM_CALIB_MARK) {
+    if (tmp.version_marker != DRV_NVRAM_CALIB_MARK ||
+        tmp.version != DRV_NVRAM_CALIB_MARK) {
         return DRV_NVRAM_ERR_MARKER;
     }
+    *calib = tmp;
     return 0;
 }
 
@@ -62,15 +76,34 @@ int Drv_Nvram_CalibSave(const DrvNvramCalib *calib) {
     if (calib == 0) {
         return DRV_NVRAM_ERR_ARG;
     }
+    if (calib->version_marker != DRV_NVRAM_CALIB_MARK ||
+        calib->version != DRV_NVRAM_CALIB_MARK) {
+        return DRV_NVRAM_ERR_MARKER;
+    }
 
-    /* Stamp the markers on a copy so the caller's block is untouched. */
-    DrvNvramCalib tmp = *calib;
-    tmp.version_marker = (uint8_t)DRV_NVRAM_CALIB_MARK;
-    tmp.version        = (uint8_t)DRV_NVRAM_CALIB_MARK;
+    /* Invalidate the markers first so an interrupted write cannot leave a
+     * torn body that still passes the read check. */
+    const uint8_t invalid_mark[2] = { 0u, 0u };
+    int rc = Drv_Eeprom_Write(
+        DRV_NVRAM_CALIB_OFFSET + DRV_NVRAM_CALIB_MARK_OFFSET, invalid_mark,
+        sizeof(invalid_mark));
+    if (rc != 0) {
+        return DRV_NVRAM_ERR_BUS;
+    }
 
-    const int rc =
-        Drv_Eeprom_Write(DRV_NVRAM_CALIB_OFFSET, (const uint8_t *)&tmp,
-                         DRV_NVRAM_CALIB_LEN);
+    rc = Drv_Eeprom_Write(DRV_NVRAM_CALIB_OFFSET, (const uint8_t *)calib,
+                          DRV_NVRAM_CALIB_MARK_OFFSET);
+    if (rc != 0) {
+        return DRV_NVRAM_ERR_BUS;
+    }
+
+    const uint8_t valid_mark[2] = {
+        (uint8_t)DRV_NVRAM_CALIB_MARK,
+        (uint8_t)DRV_NVRAM_CALIB_MARK,
+    };
+    rc = Drv_Eeprom_Write(
+        DRV_NVRAM_CALIB_OFFSET + DRV_NVRAM_CALIB_MARK_OFFSET, valid_mark,
+        sizeof(valid_mark));
     return rc == 0 ? 0 : DRV_NVRAM_ERR_BUS;
 }
 

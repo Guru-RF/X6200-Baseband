@@ -66,9 +66,14 @@ pair.
 `SET_STREAM`, `SET_AUDIO` and `SET_DEMOD_TAP` are safe to repeat. A `0xFFFFFFFF`
 word is the "not sent" sentinel and is ignored.
 
-The switch is one-way for the life of the boot: there is no command to return to
-the default stream. The mode is not persisted, so after a reboot the firmware is
-back on the default stream and a host must discover and switch again.
+Switching back to the default stream is allowed: write `SET_STREAM` with `0`.
+The new telemetry packet format requires the custom stream, so an invalid
+request of that profile with default framing is held until custom framing is
+enabled; the previous telemetry setting stays active in the meantime. When
+returning from the new telemetry profile to the default packet, request
+`SET_STREAM = 0` explicitly if the default framing is wanted. The mode is not
+persisted, so after a reboot the firmware is back on the default stream and a
+host must discover and switch again.
 
 ## Custom framing
 

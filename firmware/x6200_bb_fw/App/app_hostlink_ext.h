@@ -10,14 +10,15 @@
  * ranges so the two do not collide.
  *
  * Register map:
- *   write 0x4000..0x4007  magic "R2RFE_FW", opens the page
+ *   write 0x4000..0x4007  magic "R2RFE_FW" (exactly 8 bytes), opens the page
  *   write 0x4100..0x41FF  command block, auto-increment, word at idx*4
  *   read  0x4008..0x4013  info block: 3 x 32-bit little-endian
  *
- * The command block is ignored until the magic matches; the magic write must
- * come first. The info block is readable without the magic, so a host can
- * discover support before opening the page. A 0xFFFFFFFF word is the "not sent"
- * sentinel and is ignored.
+ * The page opens when the 8-byte magic is received and stays open; partial
+ * magic writes are rejected. Command writes while the page is closed are
+ * ignored and not remembered. The info block is readable without the magic, so
+ * a host can discover support before opening the page. A 0xFFFFFFFF word is the
+ * "not sent" sentinel: it is ignored and not stored.
  *
  * Info block words:
  *   idx 0, 0x4008  layout version, read-only
@@ -37,8 +38,10 @@
  *   idx 5, 0x4114  demod stream tap: bits 0..7, 0 = raw demodulated,
  *                  1 = processed audio
  *   idx 6, 0x4118  telemetry profile: bits 0..7, 0 = OEM (default),
- *                  1 = new format. Profile 1 also switches the stream to the
- *                  custom framing the new packet needs.
+ *                  1 = new format. Profile 1 requires custom framing; the
+ *                  stream/profile pair may be sent in one transaction. An
+ *                  invalid pair (profile 1 with default framing) is held until
+ *                  a valid pair arrives.
  *   idx 7, 0x411C  AGC: bits 0..7 = noise threshold delta in dB (0..50,
  *                  clamped); other bits reserved for future AGC settings
  */

@@ -1,11 +1,14 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /*
  * TX/PTT arbiter. Combines every transmit source into one request and drives
- * the radio TX/RX transition from the main loop. The forced-RX latch keeps a
- * still-held source from re-entering TX after protection forced RX.
+ * the radio TX/RX transition from the main loop. The winner is the
+ * highest-priority active source, recomputed whenever flags or TX mode change.
+ * The forced-RX latch keeps any still-held source from re-entering TX after
+ * protection forced RX.
  */
 typedef enum {
     APP_PTT_SOURCE_NONE = 0,
@@ -69,12 +72,24 @@ void App_Ptt_SetTandemCal(bool on);
  * ISR-safe (plain read of a volatile flag). */
 bool App_Ptt_IsSwrScanActive(void);
 
-/* Source that caused the current TX request. It is latched when the first
- * source becomes active and stays until every source is released. */
+/* Winning source of the current TX request (fixed priority among active flags,
+ * recomputed on every evaluation and flag change). */
 AppPttSource App_Ptt_GetSource(void);
 
-/* Protection requested RX. If a source is active it stays latched: no TX
- * re-entry until every source is released. Drops the radio to RX when needed. */
+/* True when freq_hz may key TX for source: non-zero and at most
+ * BOARD_TX_FREQ_MAX_HZ; the SWR scan, two-tone and tandem-match calibration
+ * also bypass the NVRAM transmit ranges (the scan carrier is gated separately
+ * by App_Ptt_RefreshSwrScanEmission). */
+bool App_Ptt_TxFreqAllowed(uint32_t freq_hz, AppPttSource source);
+
+/* Gate the SWR scan tune carrier for tx_freq_hz via App_Nvram_TxAllowed()
+ * without leaving TX or latching PTT; called on scan frequency and source
+ * changes. */
+void App_Ptt_RefreshSwrScanEmission(uint32_t tx_freq_hz);
+
+/* Protection/guard requested RX. Any active source stays latched (no TX
+ * re-entry until every source is released) and the ISR-safe hardware kill runs
+ * at once; the main loop completes the RX transition on the PTT event. */
 void App_Ptt_ForceRx(void);
 
 /* Snapshot of the source flags and the latch under the IRQ lock. */

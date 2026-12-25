@@ -8,10 +8,16 @@
  * from the scheduler tick: it keys a tune carrier for each measurement, sweeps
  * the L/C/switch relay network through a coarse search and a local coordinate
  * descent, then publishes the result to the host. Relays are driven by
- * Devices/drv_atu_relay (raw I2C, bypassing the pca9535 shadow); the tune
- * carrier is blanked before every relay move and switched back on only after
- * the relay sequence latches, so the network never switches under RF. The
- * reflection coefficient gamma is measured by the fast window in
+ * Devices/drv_atu_relay through the pca9535 masked sequences; the tune carrier
+ * is blanked before every relay move and switched back on only after the relay
+ * sequence latches, so the network never switches under RF. Host network and
+ * ATU on/off changes outside a tune are applied in place under a TX mute hold
+ * for the whole relay sequence and settle; during a graceful TX exit they wait
+ * for the RX commit instead of holding TX. Emergency RF kill always wins. A
+ * tune starts only
+ * from RX with no PTT source active, aborts on source change, TX inhibit, TX
+ * loss, relay fault, timeout or host abort, and bounds the whole search with
+ * APP_ATU_TUNE_TIMEOUT_MS. The reflection coefficient gamma is measured by the fast window in
  * App/app_tx_monitor. The user txpwr and learned ALC transfer are saved/restored
  * by App/app_alc; the VSWR trip and the ALC SWR clamp are disabled while tuning.
  * The TX indication and telemetry TX flag stay driven by the radio mode, not by
@@ -36,9 +42,10 @@
 
 /* Tunables; all times and thresholds are provisional and tuned on hardware. */
 #define APP_ATU_TICK_MS          1u
-/* Silence before a relay pulse: covers the carrier envelope ramp and the
- * worst-case audio block the ISR may still be finishing. */
-#define APP_ATU_BLANK_MS         3u
+/* Silence before the first relay pulse and after the last one: covers the
+ * carrier envelope ramp, the worst-case audio block still in flight, the FPGA
+ * staging queue and the measured transport delay to RF. Tune on hardware. */
+#define APP_ATU_BLANK_MS         12u
 /* Settle from the carrier switching on, not from the relay move: it includes
  * the envelope ramp and the delay until the ADC measurement is valid. */
 #define APP_ATU_SETTLE_MS        8u
@@ -52,6 +59,8 @@
 #define APP_ATU_FINE_STEP        1u
 #define APP_ATU_FINE_STEP_MAX    4u
 #define APP_ATU_TUNE_POWER_W     (4.0f)
+/* Upper bound for one whole tune; a relay fault bounds each pulse earlier. */
+#define APP_ATU_TUNE_TIMEOUT_MS  30000u
 
 /* Thresholds stay in SWR, the unit they are tuned in. The search itself runs
  * on gamma = (SWR - 1) / (SWR + 1): gamma is linear and has no pole, so it
@@ -86,19 +95,26 @@
 
 int  App_Atu_Init(void);
 
-/* Request a tune and start the sequence (from host cmd 0x8004). No-op while a
- * tune is already running. */
+/* Request a tune from host cmd 0x8004. Refused while tuning, while not in RX,
+ * while any PTT source is active, or during an SWR scan. */
 void App_Atu_RequestTune(void);
 
 /* Host slot 17: set an explicit network (C, L codes 0..63, sw 0/1). Applied
- * directly when the ATU is on; while it is off the network is only stored and
- * applied on the next switch-on. Ignored while a tune is running. */
+ * directly when the ATU is on, under a TX mute hold when keyed (not deferred
+ * to RX); while it is off the network is only stored and applied on the next
+ * switch-on. Ignored while a tune is running. */
 void App_Atu_ApplyNetwork(uint8_t c, uint8_t l, uint8_t sw);
 
-/* Host cmd12 `atue`: switch the ATU in/out of the TX path. Switching on applies
- * the stored network; switching off leaves the L/C/SW relays as they are. Used
- * as the restore target after a tune. */
+/* Host cmd12 `atue`: switch the ATU in/out of the TX path under the same mute
+ * hold and lead/settle window for the ON relay. Switching on applies the stored
+ * network; switching off leaves the L/C/SW relays as they are but aborts a
+ * running tune. The boot state is unknown until the first call, which always
+ * emits the bypass pulse for off. Used as the restore target after a tune. */
 void App_Atu_SetOn(bool on);
+
+/* Abort a running tune (host abort); no-op when idle. The host can also abort
+ * by writing `atue` off. */
+void App_Atu_Abort(void);
 
 /* True from RequestTune() until the sequence finishes or aborts. ISR-safe. */
 bool App_Atu_IsTuning(void);

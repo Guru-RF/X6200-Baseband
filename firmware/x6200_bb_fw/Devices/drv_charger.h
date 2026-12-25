@@ -37,9 +37,10 @@ typedef struct {
     bool     ac_ok;  /* true = AC adapter present (bit4, ACDET > 2.4 V) */
 } DrvChargerStatus;
 
-/* Functional bring-up parameters from the charger init contract. */
+/* Functional bring-up parameters from the charger init contract. The voltage
+ * cap is set below the pack's high-voltage chemistry rating to extend life. */
 #define DRV_CHARGER_CHG_CURRENT_MA 512u
-#define DRV_CHARGER_CHG_VOLTAGE_MV 8704u
+#define DRV_CHARGER_CHG_VOLTAGE_MV 8400u
 
 /*
  * SMBus watchdog timeout programmed in ChargeOption [14:13] (bits = 01).

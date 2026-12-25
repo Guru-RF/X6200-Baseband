@@ -56,7 +56,11 @@ typedef enum {
 int Drv_Codec_Init(void);
 /* cb == 0 clears the hook. */
 int Drv_Codec_SetBlockCallback(DrvCodecBlockCb cb, void *ctx);
-/* Full-duplex DMA on (TX silent until a callback fills it). */
+/*
+ * Full-duplex DMA on (TX silent until a callback fills it). An I2S DMA error
+ * stops the stream, drops RF and logs the error; the stream can be restarted
+ * on the next mode apply.
+ */
 int Drv_Codec_Start(void);
 int Drv_Codec_Stop(void);
 

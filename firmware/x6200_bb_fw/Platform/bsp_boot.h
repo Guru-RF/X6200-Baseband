@@ -15,3 +15,6 @@ void Bsp_Boot_EnterIap(void) __attribute__((noreturn));
  * CPURSTF and the bootloader's IAP gate stays valid. Pass NULL to clear.
  */
 void Bsp_Boot_SetPreHandoffHook(void (*hook)(void));
+
+/* Log the RCC reset-status flags of the boot that just started. */
+void Bsp_Boot_LogResetCause(void);

@@ -12,14 +12,10 @@
 
 
 static inline int32_t angle_float_to_q31(float val) {
-    val = FIX_NAN(val);
-    val = FIX_INF(val);
-    while (val > (float)M_PI) {
-        val -= (float)M_TWOPI;
+    if (isnanf(val) || isinff(val)) {
+        return 0;
     }
-    while (val < -(float)M_PI) {
-        val += (float)M_TWOPI;
-    }
+    val -= (float)M_TWOPI * rintf(val / (float)M_TWOPI);
     return clip_q63_to_q31((q63_t)(val / (float)M_PI * Q31_SCALE));
 }
 

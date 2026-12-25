@@ -22,7 +22,7 @@
 #define DRV_ADC_MON_NTC_T0_K 298.15f
 #define DRV_ADC_MON_KELVIN_TO_C 273.15f
 
-static uint16_t s_raw[DRV_ADC_MON_CH_COUNT]
+static uint16_t s_raw[2u * DRV_ADC_MON_CH_COUNT]
     __attribute__((section(".dma_d2"), aligned(32)));
 static volatile uint16_t s_scan[DRV_ADC_MON_CH_COUNT];
 
@@ -41,8 +41,8 @@ int Drv_AdcMon_Init(void) {
                                     ADC_SINGLE_ENDED) != HAL_OK) {
         return -1;
     }
-    if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)s_raw, DRV_ADC_MON_CH_COUNT) !=
-        HAL_OK) {
+    if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)s_raw,
+                          2u * DRV_ADC_MON_CH_COUNT) != HAL_OK) {
         return -1;
     }
     /* The ADC IRQ is disabled in CubeMX, so an enabled overrun interrupt would
@@ -71,19 +71,13 @@ int Drv_AdcMon_Sample(void) {
     return 0;
 }
 
-/* Runs in the DMA1 Stream7 ISR. The copy must be short: the next continuous
- * scan starts overwriting s_raw as soon as the sequence completes. */
-void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) {
+/* Runs in the DMA1 Stream7 ISR for one of the two scan halves. */
+static void adc_mon_scan_ready(ADC_HandleTypeDef *hadc, size_t offset) {
     uint32_t now;
     size_t   i;
 
-    if (hadc->Instance != ADC1) {
-        return;
-    }
-    BSP_PROF_ISR_BEGIN(BSP_PROF_ISR_ADC_MON, prof_start);
-
     for (i = 0; i < DRV_ADC_MON_CH_COUNT; i++) {
-        s_scan[i] = s_raw[i];
+        s_scan[i] = s_raw[offset + i];
     }
 
     now = Bsp_Time_GetCycles();
@@ -106,7 +100,23 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) {
     if (s_scan_callback != 0) {
         s_scan_callback(s_scan, DRV_ADC_MON_CH_COUNT);
     }
+}
 
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc) {
+    if (hadc->Instance != ADC1) {
+        return;
+    }
+    BSP_PROF_ISR_BEGIN(BSP_PROF_ISR_ADC_MON, prof_start);
+    adc_mon_scan_ready(hadc, 0u);
+    BSP_PROF_ISR_END(BSP_PROF_ISR_ADC_MON, prof_start);
+}
+
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) {
+    if (hadc->Instance != ADC1) {
+        return;
+    }
+    BSP_PROF_ISR_BEGIN(BSP_PROF_ISR_ADC_MON, prof_start);
+    adc_mon_scan_ready(hadc, DRV_ADC_MON_CH_COUNT);
     BSP_PROF_ISR_END(BSP_PROF_ISR_ADC_MON, prof_start);
 }
 

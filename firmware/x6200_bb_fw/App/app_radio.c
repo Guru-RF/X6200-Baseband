@@ -20,6 +20,7 @@
 #include "bsp_log.h"
 #include "bsp_board.h"
 #include "drv_codec.h"
+#include "drv_pa_bias.h"
 
 #include "arm_math.h"
 #include "bsp_gpio.h"
@@ -67,7 +68,7 @@
 #define APP_RADIO_STREAM_NOISE_DOWN  0.002f
 #define APP_RADIO_STREAM_NOISE_UP    0.0005f
 
-static AppRadioMode      s_radio_mode = APP_RADIO_MODE_OFF;
+static volatile AppRadioMode s_radio_mode = APP_RADIO_MODE_OFF;
 
 /* TX path settle window, opened at TX entry only when the LPF band changes. */
 static uint32_t s_tx_settle_until_ms;
@@ -77,6 +78,29 @@ static uint32_t s_tx_settle_until_ms;
  * the FPGA all see silence during the switch/relay settle. Kept separate from
  * s_tx_settle_until_ms, which drives the CW keyer guard. */
 static volatile uint32_t s_tx_mute_until_ms;
+static volatile bool     s_tx_mute_hold;
+
+/* TX stall guard: TIM7 watches main-loop and audio-block heartbeats and drops
+ * the PA if either stops in TX. Emergency RX is then completed in main loop. */
+#define APP_RADIO_TX_GUARD_TIMEOUT_MS 150u
+
+/* Graceful TX exit timing. The ramp length is tune on hardware; the transport
+ * delay is the measured FPGA IQ input to DAC/RF delay (keep in sync with
+ * APP_ALC_FWD_DELAY_SCANS). The drain timeout bounds the wait if the FPGA tick
+ * stalls. */
+#define APP_RADIO_TX_EXIT_RAMP_MS           5u
+#define APP_RADIO_TX_EXIT_RAMP_FRAMES       \
+    (BOARD_AUDIO_SAMPLE_RATE_HZ * APP_RADIO_TX_EXIT_RAMP_MS / 1000u)
+#define APP_RADIO_TX_EXIT_TRANSPORT_US      6200u
+#define APP_RADIO_TX_EXIT_DRAIN_TIMEOUT_MS  50u
+_Static_assert(APP_RADIO_TX_EXIT_RAMP_FRAMES > 1u, "tx exit ramp needs >1 sample");
+
+static volatile uint32_t s_main_loop_cycles;
+static volatile uint32_t s_audio_block_cycles;
+static uint32_t          s_tx_guard_timeout_cycles;
+static bool              s_tx_guard_tripped;
+static volatile bool     s_emergency_rx;
+static volatile bool s_tx_emergency;
 
 static volatile uint32_t s_aic_samples;
 
@@ -89,6 +113,7 @@ static SdrModulation s_tx_mode = SDR_MOD_LSB;
  * TX audio input; a calibration request also inhibits the TX signal path. Read
  * from the main loop (audio) and the I2S DMA ISR (inhibit). */
 static AppPttSource  s_tx_source = APP_PTT_SOURCE_NONE;
+static volatile AppPttSource s_tx_source_last = APP_PTT_SOURCE_NONE;
 static volatile bool s_tx_signal_inhibit;
 
 /* Tune carrier used by the ATU and the SWR scan. The envelope ramps between 0
@@ -98,9 +123,9 @@ static volatile bool s_tx_signal_inhibit;
 #define APP_RADIO_TUNE_RAMP_MS 1u
 
 typedef struct {
-    volatile bool carrier_on;
-    float         env;
-    float         env_step;
+    volatile AppRadioTuneCarrierState state;
+    float                            env;
+    float                            env_step;
 } AppRadioCarrier;
 
 /* A hair below unity so the float -> Q1.31 conversion in App_Radio_TxPublish
@@ -117,6 +142,23 @@ typedef enum {
     APP_RADIO_TX_IN_USB,
     APP_RADIO_TX_IN_HOST
 } AppRadioTxInput;
+
+typedef enum {
+    APP_RADIO_TX_EXIT_NONE = 0,
+    APP_RADIO_TX_EXIT_RAMP,
+    APP_RADIO_TX_EXIT_DRAIN,
+    APP_RADIO_TX_EXIT_WAIT,
+    APP_RADIO_TX_EXIT_RECOVER
+} AppRadioTxExitPhase;
+
+typedef struct {
+    volatile AppRadioTxExitPhase phase;
+    volatile bool                ramp_done;
+    volatile uint32_t            ramp_pos;
+    uint32_t                     transport_cycles;
+    uint32_t                     phase_start_ms;
+    uint32_t                     wait_start_cycles;
+} AppRadioTxExit;
 
 static AppRadioCarrier s_carrier;
 static AppRadioTxInput s_tx_audio_in = APP_RADIO_TX_IN_NONE;
@@ -137,6 +179,9 @@ static float s_tx_mute_q[DRV_CODEC_BLOCK_FRAMES];
 static volatile uint32_t s_tx_rejected;
 /* Set once per silence window: the ALC look-ahead line is flushed on entry. */
 static bool s_tx_muted_stream;
+
+static AppRadioTxExit s_tx_exit;
+static float          s_tx_exit_ramp[APP_RADIO_TX_EXIT_RAMP_FRAMES];
 
 static bool     s_hp_initialized;
 static bool     s_hp_candidate;
@@ -407,6 +452,34 @@ static bool radio_play_fetch(float *out48) {
  * instead of the signal: the spectrum, the ALC statistics and the FPGA then all
  * see silence, and the soft-start ramp does not start before the signal does.
  */
+static bool tx_deadline_active(uint32_t until_ms) {
+    return (int32_t)(until_ms - Bsp_Time_GetMs()) > 0;
+}
+
+static bool radio_tx_exit_active(void) {
+    AppRadioTxExitPhase phase = s_tx_exit.phase;
+
+    return phase == APP_RADIO_TX_EXIT_RAMP ||
+           phase == APP_RADIO_TX_EXIT_DRAIN ||
+           phase == APP_RADIO_TX_EXIT_WAIT;
+}
+
+static AppPttSource radio_tx_effective_source(void) {
+    if (s_tx_source == APP_PTT_SOURCE_NONE &&
+        s_radio_mode == APP_RADIO_MODE_TX) {
+        return s_tx_source_last;
+    }
+    return s_tx_source;
+}
+
+static bool radio_tx_exit_hold_writes(void) {
+    AppRadioTxExitPhase phase = s_tx_exit.phase;
+
+    return phase == APP_RADIO_TX_EXIT_DRAIN ||
+           phase == APP_RADIO_TX_EXIT_WAIT ||
+           (phase == APP_RADIO_TX_EXIT_RAMP && s_tx_exit.ramp_done);
+}
+
 void App_Radio_TxPublish(float *i, float *q, uint32_t count) {
     float   *src_i = i;
     float   *src_q = q;
@@ -418,7 +491,8 @@ void App_Radio_TxPublish(float *i, float *q, uint32_t count) {
     }
 
     if (s_radio_mode == APP_RADIO_MODE_TX &&
-        s_tx_mute_until_ms > Bsp_Time_GetMs()) {
+        (s_tx_mute_hold || tx_deadline_active(s_tx_mute_until_ms) ||
+         App_RadioRfPath_TxBlankRemainingMs() > 0u)) {
         src_i = s_tx_mute_i;
         src_q = s_tx_mute_q;
         if (!s_tx_muted_stream) {
@@ -427,6 +501,12 @@ void App_Radio_TxPublish(float *i, float *q, uint32_t count) {
         }
     } else {
         s_tx_muted_stream = false;
+        s_tx_mute_until_ms = 0u;
+    }
+
+    if (radio_tx_exit_hold_writes()) {
+        Sdr_Spectrum_AppendTx(s_tx_mute_i, s_tx_mute_q, count);
+        return;
     }
 
     Sdr_Spectrum_AppendTx(src_i, src_q, count);
@@ -436,25 +516,73 @@ void App_Radio_TxPublish(float *i, float *q, uint32_t count) {
      * ALC gain in place before the Q1.31 conversion. */
     App_Alc_ProcessTxBlock(src_i, src_q, count);
 
+    AppRadioTxExitPhase exit_phase = s_tx_exit.phase;
+    bool                ramp_down  = exit_phase == APP_RADIO_TX_EXIT_RAMP;
+    bool                ramp_up    = exit_phase == APP_RADIO_TX_EXIT_RECOVER;
+    bool                ramp_up_done = false;
+    uint32_t            ramp_pos   = s_tx_exit.ramp_pos;
+
     accepted = 0u;
     for (offset = 0u; offset < count; offset += DRV_CODEC_BLOCK_FRAMES) {
         uint32_t n = count - offset;
+        uint32_t out = 0u;
+        bool     stop = false;
 
         if (n > DRV_CODEC_BLOCK_FRAMES) {
             n = DRV_CODEC_BLOCK_FRAMES;
         }
         for (uint32_t k = 0; k < n; ++k) {
-            s_tx_pub_i[k] = clip_q63_to_q31(
-                (q63_t)(src_i[offset + k] * Q31_SCALE));
-            s_tx_pub_q[k] = clip_q63_to_q31(
-                (q63_t)(src_q[offset + k] * Q31_SCALE));
+            float gi = src_i[offset + k];
+            float gq = src_q[offset + k];
+
+            if (ramp_down) {
+                if (ramp_pos >= APP_RADIO_TX_EXIT_RAMP_FRAMES - 1u) {
+                    stop = true;
+                    break;
+                }
+                float g = s_tx_exit_ramp[ramp_pos++];
+
+                gi *= g;
+                gq *= g;
+            } else if (ramp_up) {
+                float g = s_tx_exit_ramp[ramp_pos];
+
+                gi *= g;
+                gq *= g;
+                if (ramp_pos > 0u) {
+                    ramp_pos--;
+                } else {
+                    ramp_up_done = true;
+                    ramp_up      = false;
+                }
+            }
+            s_tx_pub_i[out] = clip_q63_to_q31((q63_t)(gi * Q31_SCALE));
+            s_tx_pub_q[out] = clip_q63_to_q31((q63_t)(gq * Q31_SCALE));
+            out++;
         }
         /* A full ring rejects the rest of the block; the loop still converts
          * every chunk so the spectrum always sees the complete TX signal. */
-        accepted += Drv_Fpga_TxWrite(s_tx_pub_i, s_tx_pub_q, n);
+        if (out > 0u) {
+            accepted += Drv_Fpga_TxWrite(s_tx_pub_i, s_tx_pub_q, out);
+        }
+        if (stop) {
+            break;
+        }
     }
 
-    if (accepted < count) {
+    if (ramp_down) {
+        s_tx_exit.ramp_pos = ramp_pos;
+        if (ramp_pos >= APP_RADIO_TX_EXIT_RAMP_FRAMES - 1u) {
+            s_tx_exit.ramp_done = true;
+        }
+    } else if (exit_phase == APP_RADIO_TX_EXIT_RECOVER) {
+        s_tx_exit.ramp_pos = ramp_pos;
+        if (ramp_up_done) {
+            s_tx_exit.phase = APP_RADIO_TX_EXIT_NONE;
+        }
+    }
+
+    if (!ramp_down && accepted < count) {
         uint32_t key = Bsp_Irq_SaveLow();
 
         s_tx_rejected += count - accepted;
@@ -478,8 +606,19 @@ void App_Radio_LogTxDrops(void) {
 /* Fill one block of the tune carrier: a ramped DC envelope on
  * I, zero on Q. Runs in the I2S DMA ISR. */
 static void radio_tune_carrier_block(uint32_t n, float *i, float *q) {
-    float target = s_carrier.carrier_on ? 1.0f : 0.0f;
+    AppRadioTuneCarrierState state  = s_carrier.state;
+    float                    target = (state == APP_RADIO_TUNE_CARRIER_ON)
+                                          ? 1.0f
+                                          : 0.0f;
 
+    if (s_tx_mute_hold || state == APP_RADIO_TUNE_CARRIER_BLANK) {
+        s_carrier.env = 0.0f;
+        for (uint32_t k = 0u; k < n; ++k) {
+            i[k] = 0.0f;
+            q[k] = 0.0f;
+        }
+        return;
+    }
     for (uint32_t k = 0u; k < n; ++k) {
         if (s_carrier.env < target) {
             s_carrier.env += s_carrier.env_step;
@@ -530,6 +669,8 @@ static AppRadioTxInput audio_tx_input_select(AppPttSource source, SdrModulation 
 static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, unsigned n_samples,
                            void *ctx) {
     (void)ctx;
+
+    s_audio_block_cycles = Bsp_Time_GetCycles();
 
     AppStreamTapPoint tap = App_Stream_GetDemodTap();
 
@@ -699,10 +840,12 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         /*
          * Modulate one block and publish the I/Q to the TX staging ring and the
          * TX spectrum. The tune-carrier branch bypasses the modulator; the TX
-         * audio monitor below stays silent.
+         * audio monitor below stays silent. During a graceful exit the last
+         * active source keeps shaping the ramp-down signal.
          */
+        AppPttSource tx_source = radio_tx_effective_source();
 
-        if (s_tx_source == APP_PTT_SOURCE_TWO_TONE) {
+        if (tx_source == APP_PTT_SOURCE_TWO_TONE) {
             /* Two-tone calibration: the generator feeds the publish path
              * directly. The ALC bypass keeps the amplitude open-loop, so the
              * published peak is exactly the commanded IQ amplitude. */
@@ -713,7 +856,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
             if (stream_record) {
                 radio_stream_push_silence();
             }
-        } else if (s_tx_source == APP_PTT_SOURCE_TANDEM_CAL) {
+        } else if (tx_source == APP_PTT_SOURCE_TANDEM_CAL) {
             /* Tandem-match ADC calibration: a level-controlled DC carrier feeds
              * the publish path directly. The ALC bypass keeps the amplitude
              * open-loop, so the published IQ is exactly the commanded level. */
@@ -724,10 +867,10 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
             if (stream_record) {
                 radio_stream_push_silence();
             }
-        } else if (s_tx_source == APP_PTT_SOURCE_ATU_TUNE ||
-            s_tx_source == APP_PTT_SOURCE_SWR_SCAN) {
+        } else if (tx_source == APP_PTT_SOURCE_ATU_TUNE ||
+            tx_source == APP_PTT_SOURCE_SWR_SCAN) {
             /* Tune carrier: no modulator, no monitor audio. The envelope
-             * blank (App_Radio_SetTuneCarrier(false)) owns the relay-switch mute
+             * blank (App_Radio_SetTuneCarrier(OFF)) owns the relay-switch mute
              * instead of s_tx_signal_inhibit. */
             radio_tune_carrier_block(DRV_CODEC_BLOCK_FRAMES, s_tx_pub_f_i,
                                     s_tx_pub_f_q);
@@ -996,17 +1139,83 @@ void App_Radio_ApplyAudioForTx(void) {
 }
 
 static void speaker_task(void) {
+    s_main_loop_cycles = Bsp_Time_GetCycles();
     App_Radio_UpdateSpeaker();
 }
 
-void App_Radio_SetTxSource(AppPttSource source) {
-    s_tx_source         = source;
-    s_tx_signal_inhibit = (source == APP_PTT_SOURCE_CALIB);
+static void tx_guard_tick(void *ctx) {
+    uint32_t now;
+
+    (void)ctx;
+    if (s_radio_mode != APP_RADIO_MODE_TX) {
+        s_tx_guard_tripped = false;
+        return;
+    }
+    if (s_tx_guard_tripped) {
+        return;
+    }
+    now = Bsp_Time_GetCycles();
+    if ((uint32_t)(now - s_main_loop_cycles) > s_tx_guard_timeout_cycles ||
+        (uint32_t)(now - s_audio_block_cycles) > s_tx_guard_timeout_cycles) {
+        s_tx_guard_tripped = true;
+        LOG_WARN("tx guard tripped, pa off");
+        Bsp_Board_RfKill();
+        Drv_Fpga_SetTxActive(0);
+        App_Ptt_ForceRx();
+    }
 }
 
-void App_Radio_SetTuneCarrier(bool on) {
+void App_Radio_SetTxSource(AppPttSource source) {
+    s_tx_source = source;
+    if (source != APP_PTT_SOURCE_NONE) {
+        s_tx_source_last    = source;
+        s_tx_signal_inhibit = (source == APP_PTT_SOURCE_CALIB);
+    } else if (s_radio_mode == APP_RADIO_MODE_TX) {
+        return;
+    }
+    App_Alc_NotifyTxSource(source);
+}
+
+void App_Radio_EmergencyTxOff(void) {
+    uint32_t key = Bsp_Irq_Save();
+
+    s_tx_exit.phase     = APP_RADIO_TX_EXIT_NONE;
+    s_tx_exit.ramp_done = false;
+    s_tx_exit.ramp_pos  = 0u;
+    s_tx_mute_hold      = false;
+    s_tx_emergency      = true;
+    Bsp_Irq_Restore(key);
+
+    Drv_Fpga_SetTxActive(0);
+    Bsp_Board_RfKill();
+    s_emergency_rx = true;
+}
+
+bool App_Radio_TxExitPending(void) {
+    return radio_tx_exit_active();
+}
+
+void App_Radio_CancelTxExit(void) {
+    uint32_t key = Bsp_Irq_Save();
+
+    if (radio_tx_exit_active()) {
+        s_tx_exit.phase = APP_RADIO_TX_EXIT_RECOVER;
+    }
+    Bsp_Irq_Restore(key);
+}
+
+bool App_Radio_TakeEmergencyRx(void) {
     uint32_t key = Bsp_Irq_SaveLow();
-    s_carrier.carrier_on = on;
+    bool     value = s_emergency_rx;
+
+    s_emergency_rx = false;
+    Bsp_Irq_RestoreLow(key);
+    return value;
+}
+
+void App_Radio_SetTuneCarrier(AppRadioTuneCarrierState state) {
+    uint32_t key = Bsp_Irq_SaveLow();
+    s_carrier.state = state;
     Bsp_Irq_RestoreLow(key);
 }
 
@@ -1028,15 +1237,178 @@ float App_Radio_GetCalCarrierDb(void) {
     return s_cal_carrier_db;
 }
 
+static void radio_rx_hardware_commit(void) {
+    uint32_t rx_freq;
+
+    /* Request the FPGA RX branch first so the analog path switches only after
+     * the bus has been handed back to RX. The actual branch changes on the next
+     * PE10 tick; the spectrum resyncs on its next Process. */
+    Drv_Fpga_SetTxActive(0);
+    /* The FPGA TX module keeps the last transmitted sample block and would
+     * emit it again at the start of the next transmission (a rectangular burst
+     * on the first milliseconds). Reset the module on the way out of TX. */
+    Drv_Fpga_TxReset();
+    /* PA supply, bias, T/R relays and ACC go to RX before any filter moves. */
+    Bsp_Board_RfKill();
+    Sdr_Spectrum_SetTxMode(false);
+    /* A modulation change made during TX is skipped by the state apply, so
+     * resync the spectrum with the committed RX mode on the way back. */
+    Sdr_Spectrum_SetModulation(App_RadioState_GetRxMode());
+    /* Return the RF filters to the RX (active VFO) frequency. */
+    rx_freq = App_RadioState_GetRxFreq();
+    App_RadioRfPath_SetFreq(rx_freq);
+    App_Alc_NotifyFrequency(rx_freq);
+    Drv_Codec_Start();
+
+    Bsp_Board_SetStatusLedRed(false);
+    Bsp_Board_SetStatusLedGreen(true);
+
+    App_Telemetry_SetTx(false);
+}
+
+static void radio_mode_commit_tail(AppRadioMode from, AppRadioMode to) {
+    s_radio_mode = to;
+    s_tx_muted_stream = false;
+    if (from == APP_RADIO_MODE_TX && to != APP_RADIO_MODE_TX) {
+        App_Alc_NotifyTxStop();
+        App_Alc_NotifyTxSource(APP_PTT_SOURCE_NONE);
+    }
+    /* Entering RX re-applies the RX audio route. The mode must already read RX
+     * so ApplyAudioConfig picks the RX inputs/outputs, and a held voice_rec
+     * flag takes effect here (including the initial OFF -> RX bring-up). */
+    if (from != APP_RADIO_MODE_RX && to == APP_RADIO_MODE_RX) {
+        App_Radio_ApplyAudioConfig();
+    }
+    if (from != to) {
+        Sdr_Audio_Decim_Reset(&s_mic_decim);
+        Sdr_Audio_Interp_Reset(&s_txin_interp);
+        Sdr_Audio_Interp_Reset(&s_play_interp);
+        s_stream.acc_len   = 0u;
+        s_stream.sidetone  = 0;
+        App_Event_NotifyRxTx(to);
+        if (to == APP_RADIO_MODE_RX) {
+            Sdr_AGC_ResetStats();
+        }
+    }
+}
+
+static void radio_tx_exit_begin(void) {
+    uint32_t key = Bsp_Irq_Save();
+    AppRadioTxExitPhase prev = s_tx_exit.phase;
+
+    if (prev != APP_RADIO_TX_EXIT_RECOVER) {
+        s_tx_exit.ramp_pos = 0u;
+    }
+    s_tx_exit.ramp_done = false;
+    if (s_tx_signal_inhibit) {
+        /* Calibration TX emits nothing, so there is nothing to ramp. */
+        s_tx_exit.phase = APP_RADIO_TX_EXIT_DRAIN;
+    } else {
+        s_tx_exit.phase = APP_RADIO_TX_EXIT_RAMP;
+    }
+    s_tx_exit.phase_start_ms = Bsp_Time_GetMs();
+    Bsp_Irq_Restore(key);
+}
+
+static void radio_tx_exit_complete(void) {
+    uint32_t key = Bsp_Irq_Save();
+
+    if (s_radio_mode != APP_RADIO_MODE_TX || !radio_tx_exit_active()) {
+        Bsp_Irq_Restore(key);
+        return;
+    }
+    s_tx_emergency = false;
+    Bsp_Irq_Restore(key);
+
+    /* Keep the exit phase armed through the RX commit so the I2S ISR cannot
+     * publish a fresh full-level block while the mode still reads TX. */
+    radio_rx_hardware_commit();
+    radio_mode_commit_tail(APP_RADIO_MODE_TX, APP_RADIO_MODE_RX);
+
+    key = Bsp_Irq_Save();
+    s_tx_exit.phase     = APP_RADIO_TX_EXIT_NONE;
+    s_tx_exit.ramp_done = false;
+    s_tx_exit.ramp_pos  = 0u;
+    Bsp_Irq_Restore(key);
+    App_Scheduler_Notify(APP_SCHED_EV_PTT);
+}
+
+static void tx_exit_task(void) {
+    AppRadioTxExitPhase phase = s_tx_exit.phase;
+
+    if (phase == APP_RADIO_TX_EXIT_RAMP) {
+        uint32_t key;
+
+        if (!s_tx_exit.ramp_done) {
+            return;
+        }
+        key = Bsp_Irq_Save();
+        if (s_tx_exit.phase == APP_RADIO_TX_EXIT_RAMP) {
+            s_tx_exit.phase         = APP_RADIO_TX_EXIT_DRAIN;
+            s_tx_exit.phase_start_ms = Bsp_Time_GetMs();
+        }
+        Bsp_Irq_Restore(key);
+    } else if (phase == APP_RADIO_TX_EXIT_DRAIN) {
+        if (Drv_Fpga_TxPending() == 0u) {
+            uint32_t key = Bsp_Irq_Save();
+
+            if (s_tx_exit.phase == APP_RADIO_TX_EXIT_DRAIN) {
+                s_tx_exit.phase             = APP_RADIO_TX_EXIT_WAIT;
+                s_tx_exit.wait_start_cycles = Bsp_Time_GetCycles();
+            }
+            Bsp_Irq_Restore(key);
+            return;
+        }
+        if ((uint32_t)(Bsp_Time_GetMs() - s_tx_exit.phase_start_ms) >=
+            APP_RADIO_TX_EXIT_DRAIN_TIMEOUT_MS) {
+            LOG_WARN("tx exit drain timeout, forcing rx");
+            radio_tx_exit_complete();
+        }
+    } else if (phase == APP_RADIO_TX_EXIT_WAIT) {
+        uint32_t now = Bsp_Time_GetCycles();
+
+        if ((uint32_t)(now - s_tx_exit.wait_start_cycles) >=
+            s_tx_exit.transport_cycles) {
+            radio_tx_exit_complete();
+        }
+    }
+}
+
 int App_Radio_Init(void) {
     int rc;
 
     s_radio_mode  = APP_RADIO_MODE_OFF;
+    s_emergency_rx = false;
+    s_tx_guard_tripped = false;
+    s_main_loop_cycles  = Bsp_Time_GetCycles();
+    s_audio_block_cycles = s_main_loop_cycles;
+    s_tx_guard_timeout_cycles = (uint32_t)(
+        ((uint64_t)Bsp_Time_GetCpuHz() * APP_RADIO_TX_GUARD_TIMEOUT_MS) /
+        1000u);
 
-    s_carrier.carrier_on = false;
-    s_carrier.env        = 0.0f;
-    s_carrier.env_step   = 1.0f / ((float)APP_RADIO_TUNE_RAMP_MS *
-                               (float)BOARD_AUDIO_SAMPLE_RATE_HZ / 1000.0f);
+    s_tx_emergency    = false;
+    s_tx_mute_hold    = false;
+    s_tx_source_last  = APP_PTT_SOURCE_NONE;
+    s_tx_exit.phase           = APP_RADIO_TX_EXIT_NONE;
+    s_tx_exit.ramp_done       = false;
+    s_tx_exit.ramp_pos        = 0u;
+    s_tx_exit.transport_cycles = (uint32_t)(
+        ((uint64_t)Bsp_Time_GetCpuHz() * APP_RADIO_TX_EXIT_TRANSPORT_US) /
+        1000000u);
+    s_tx_exit.phase_start_ms   = 0u;
+    s_tx_exit.wait_start_cycles = 0u;
+    for (uint32_t k = 0u; k < APP_RADIO_TX_EXIT_RAMP_FRAMES; ++k) {
+        float x = 3.14159265f * (float)k /
+                  (float)(APP_RADIO_TX_EXIT_RAMP_FRAMES - 1u);
+
+        s_tx_exit_ramp[k] = 0.5f * (1.0f + cosf(x));
+    }
+
+    s_carrier.state           = APP_RADIO_TUNE_CARRIER_OFF;
+    s_carrier.env             = 0.0f;
+    s_carrier.env_step        = 1.0f / ((float)APP_RADIO_TUNE_RAMP_MS *
+                                        (float)BOARD_AUDIO_SAMPLE_RATE_HZ /
+                                        1000.0f);
 
     Sdr_Resample_Init();
     Sdr_SSB_Init();
@@ -1111,6 +1483,14 @@ int App_Radio_Init(void) {
         LOG_ERROR("speaker task add failed");
         return -1;
     }
+    if (Bsp_Time_StartTimer(BSP_TIME_TIMER_TX_GUARD, tx_guard_tick, 0) != 0) {
+        LOG_ERROR("tx guard timer start failed");
+        return -1;
+    }
+    if (App_Scheduler_Add(tx_exit_task, 1u) != 0) {
+        LOG_ERROR("tx exit task add failed");
+        return -1;
+    }
     return 0;
 }
 
@@ -1118,49 +1498,45 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
     AppRadioMode from = s_radio_mode;
 
     switch (radio_mode) {
-    case APP_RADIO_MODE_RX:
-        /* Request the FPGA RX branch first so the analog path switches only
-         * after the bus has been handed back to RX. The actual branch changes
-         * on the next PE10 tick; the spectrum resyncs on its next Process. */
-        Drv_Fpga_SetTxActive(0);
-        /* The FPGA TX module keeps the last transmitted sample block and would
-         * emit it again at the start of the next transmission (a rectangular
-         * burst on the first milliseconds). Reset the module on the way out of
-         * TX, while the analog path is already switching back to RX, so the
-         * next key-down starts clean. */
-        Drv_Fpga_TxReset();
-        Sdr_Spectrum_SetTxMode(false);
-        /* A modulation change made during TX is skipped by the state apply, so
-         * resync the spectrum with the committed RX mode on the way back. */
-        Sdr_Spectrum_SetModulation(App_RadioState_GetRxMode());
-        /* Return the RF filters to the RX (active VFO) frequency. */
-        App_RadioRfPath_SetFreq(App_RadioState_GetRxFreq());
-        Drv_Codec_Start();
+    case APP_RADIO_MODE_RX: {
+        uint32_t key;
 
-        // PB4
-        Bsp_Board_SetPAPwr(false);
-        // PF2
-        Bsp_Board_SetPABias(false);
-        // PB5
-        Bsp_Gpio_Write((BspPin){T_R_RELAY_2_GPIO_Port, T_R_RELAY_2_Pin}, GPIO_PIN_RESET);
-        // PF14
-        Bsp_Board_SetAccTrx(false);
-        // PF4
-        Bsp_Board_SetTxRelay(false);
-        // PF5
-        Bsp_Board_ConnectRxADC(true);
+        if (from == APP_RADIO_MODE_TX && !s_tx_emergency) {
+            if (!radio_tx_exit_active()) {
+                radio_tx_exit_begin();
+            }
+            return 0;
+        }
+        key = Bsp_Irq_Save();
+        s_tx_exit.phase     = APP_RADIO_TX_EXIT_NONE;
+        s_tx_exit.ramp_done = false;
+        s_tx_exit.ramp_pos  = 0u;
+        s_tx_emergency      = false;
+        Bsp_Irq_Restore(key);
+        radio_rx_hardware_commit();
+        radio_mode_commit_tail(from, APP_RADIO_MODE_RX);
+        return 0;
+    }
+    case APP_RADIO_MODE_TX: {
+        uint32_t     tx_freq;
+        uint32_t     irq;
+        AppPttStatus ptt_st;
+        bool         relay;
+        bool         tx_ok;
 
-        Bsp_Board_SetStatusLedRed(false);
-        Bsp_Board_SetStatusLedGreen(true);
-
-        App_Telemetry_SetTx(false);
-        break;
-    case APP_RADIO_MODE_TX:
         if (!App_RadioState_IsConfigured()) {
             LOG_WARN("tx refused: host configuration not loaded");
             return -1;
         }
+        if (!Drv_PaBias_IsEnabled()) {
+            LOG_WARN("tx refused: pa bias not available");
+            return -1;
+        }
         if (App_Protect_IsTxInhibited()) {
+            return -1;
+        }
+        if (App_RadioRfPath_IsFault()) {
+            LOG_WARN("tx refused: rf path fault");
             return -1;
         }
         App_MicPre_Reset();
@@ -1169,75 +1545,88 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
          * starts muted for the switch settle; a band change additionally opens
          * the longer relay window, and the CW guard uses the same value to delay
          * its first element. */
-        {
-            uint32_t tx_freq = App_RadioState_GetTxFreq();
-            bool     relay   = App_RadioRfPath_LpfWillChange(tx_freq);
+        tx_freq = App_RadioState_GetTxFreq();
+        relay   = App_RadioRfPath_LpfWillChange(tx_freq);
 
-            App_Radio_TxMuteMs(APP_TX_SWITCH_SETTLE_MS);
-            if (relay) {
-                App_Radio_TxMuteMs(APP_RADIO_TX_RELAY_SETTLE_MS);
-            }
-            s_tx_settle_until_ms = Bsp_Time_GetMs() +
-                                   (relay ? APP_RADIO_TX_RELAY_SETTLE_MS : 0u);
-            App_RadioRfPath_SetFreq(tx_freq);
+        App_Radio_TxMuteMs(APP_TX_SWITCH_SETTLE_MS);
+        if (relay) {
+            App_Radio_TxMuteMs(APP_RADIO_TX_RELAY_SETTLE_MS);
+        }
+        s_tx_settle_until_ms = Bsp_Time_GetMs() +
+                               (relay ? APP_RADIO_TX_RELAY_SETTLE_MS : 0u);
+        App_RadioRfPath_SetFreq(tx_freq);
+
+        /* Re-check the protections under the IRQ mask so a TIM6 trip cannot be
+         * lost between the check above and energising the PA lines. */
+        tx_ok = false;
+        irq   = Bsp_Irq_SaveLow();
+        App_Ptt_GetStatus(&ptt_st);
+        if (!App_Protect_IsTxInhibited() && !ptt_st.blocked) {
+            // PF14
+            Bsp_Board_SetAccTrx(true);
+            // PB5
+            Bsp_Gpio_Write((BspPin){T_R_RELAY_2_GPIO_Port, T_R_RELAY_2_Pin},
+                           GPIO_PIN_SET);
+            // PF4
+            Bsp_Board_SetTxRelay(true);
+            // PF5
+            Bsp_Board_ConnectRxADC(false);
+            // PB4
+            Bsp_Board_SetPAPwr(true);
+            // PF2
+            Bsp_Board_SetPABias(true);
+            tx_ok = true;
+        }
+        Bsp_Irq_RestoreLow(irq);
+        if (!tx_ok) {
+            LOG_WARN("tx refused: protection or latch raced entry");
+            App_Radio_ApplyAudioConfig();
+            return -1;
+        }
+
+        {
+            uint32_t exit_key = Bsp_Irq_Save();
+
+            s_tx_exit.phase     = APP_RADIO_TX_EXIT_NONE;
+            s_tx_exit.ramp_done = false;
+            s_tx_exit.ramp_pos  = 0u;
+            s_tx_emergency      = false;
+            Bsp_Irq_Restore(exit_key);
         }
         App_Telemetry_SetTx(true);
         Drv_Codec_Start();
         Bsp_Board_SetStatusLedRed(true);
         Bsp_Board_SetStatusLedGreen(false);
 
-        // PF14
-        Bsp_Board_SetAccTrx(true);
-        // PB5
-        Bsp_Gpio_Write((BspPin){T_R_RELAY_2_GPIO_Port, T_R_RELAY_2_Pin}, GPIO_PIN_SET);
-        // PF4
-        Bsp_Board_SetTxRelay(true);
-        // PF5
-        Bsp_Board_ConnectRxADC(false);
-        // PB4
-        Bsp_Board_SetPAPwr(true);
-        // PF2
-        Bsp_Board_SetPABias(true);
-
         /* FPGA last: the analog/relay path is already in TX when the bus asks
          * the FPGA to accept TX I/Q on its next tick. SetTxActive also drops
          * stale staging data so nothing from the previous transmission leaves. */
+        App_Alc_NotifyFrequency(tx_freq);
         App_Alc_NotifyTxStart();
         App_TxMonitor_NotifyTxStart();
         Drv_Fpga_SetTxActive(1);
         Sdr_Spectrum_SetTxMode(true);
         break;
+    }
     case APP_RADIO_MODE_OFF:
-    default:
+    default: {
+        uint32_t key = Bsp_Irq_Save();
+
+        s_tx_exit.phase     = APP_RADIO_TX_EXIT_NONE;
+        s_tx_exit.ramp_done = false;
+        s_tx_exit.ramp_pos  = 0u;
+        s_tx_emergency      = false;
+        s_tx_mute_hold      = false;
+        Bsp_Irq_Restore(key);
         Drv_Fpga_SetTxActive(0);
+        Drv_Fpga_TxReset();
+        Bsp_Board_RfKill();
         Sdr_Spectrum_SetTxMode(false);
         Drv_Codec_Stop();
-        /* Return the RF filters to the RX frequency when turning off. */
-        App_RadioRfPath_SetFreq(App_RadioState_GetRxFreq());
         break;
     }
-    s_radio_mode = radio_mode;
-    s_tx_muted_stream = false;
-    if (from == APP_RADIO_MODE_TX && radio_mode != APP_RADIO_MODE_TX) {
-        App_Alc_NotifyTxStop();
     }
-    /* Entering RX re-applies the RX audio route. The mode must already read RX
-     * so ApplyAudioConfig picks the RX inputs/outputs, and a held voice_rec
-     * flag takes effect here (including the initial OFF -> RX bring-up). */
-    if (from != APP_RADIO_MODE_RX && radio_mode == APP_RADIO_MODE_RX) {
-        App_Radio_ApplyAudioConfig();
-    }
-    if (from != radio_mode) {
-        Sdr_Audio_Decim_Reset(&s_mic_decim);
-        Sdr_Audio_Interp_Reset(&s_txin_interp);
-        Sdr_Audio_Interp_Reset(&s_play_interp);
-        s_stream.acc_len   = 0u;
-        s_stream.sidetone  = 0;
-        App_Event_NotifyRxTx(radio_mode);
-        if (radio_mode == APP_RADIO_MODE_RX) {
-            Sdr_AGC_ResetStats();
-        }
-    }
+    radio_mode_commit_tail(from, radio_mode);
     return 0;
 }
 
@@ -1249,24 +1638,40 @@ void App_Radio_TxMuteMs(uint32_t ms) {
     uint32_t key   = Bsp_Irq_SaveLow();
     uint32_t until = Bsp_Time_GetMs() + ms;
 
-    if (until > s_tx_mute_until_ms) {
+    if ((int32_t)(until - s_tx_mute_until_ms) > 0) {
         s_tx_mute_until_ms = until;
     }
     Bsp_Irq_RestoreLow(key);
 }
 
+void App_Radio_TxMuteHold(bool hold) {
+    uint32_t key = Bsp_Irq_SaveLow();
+
+    s_tx_mute_hold = hold;
+    Bsp_Irq_RestoreLow(key);
+}
+
 uint32_t App_Radio_TxSettleRemainingFrames(void) {
-    uint32_t ms;
+    uint32_t ms = 0u;
+    uint32_t rf = App_RadioRfPath_TxBlankRemainingMs();
 
     if (s_radio_mode == APP_RADIO_MODE_TX) {
         uint32_t now = Bsp_Time_GetMs();
+        int32_t  left = (int32_t)(s_tx_settle_until_ms - now);
 
-        ms = (s_tx_settle_until_ms > now) ? (s_tx_settle_until_ms - now) : 0u;
+        if (left > 0) {
+            ms = (uint32_t)left;
+        }
+        if (rf > ms) {
+            ms = rf;
+        }
     } else {
         /* Not yet in TX: predict the window that SetRadioMode(TX) will open. */
-        ms = App_RadioRfPath_LpfWillChange(App_RadioState_GetTxFreq())
-                 ? APP_RADIO_TX_RELAY_SETTLE_MS
-                 : 0u;
+        uint32_t pred = App_RadioRfPath_LpfWillChange(App_RadioState_GetTxFreq())
+                            ? APP_RADIO_TX_RELAY_SETTLE_MS
+                            : 0u;
+
+        ms = pred > rf ? pred : rf;
     }
     return (uint32_t)((uint64_t)ms * BOARD_AUDIO_SAMPLE_RATE_HZ / 1000u);
 }

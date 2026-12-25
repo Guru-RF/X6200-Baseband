@@ -20,6 +20,7 @@
 static AppPttStatus s_status;
 static AppPttSource s_source;
 static volatile bool s_swr_scan_out;
+static AppPttSource s_applied_source;
 
 static void set_blocked(bool on) {
     uint32_t key = Bsp_Irq_SaveLow();
@@ -39,21 +40,51 @@ static bool modulation_is_cw(SdrModulation mode) {
     return mode == SDR_MOD_CW || mode == SDR_MOD_CWR;
 }
 
-static void set_host_flag(bool *field, bool on, AppPttSource source) {
+/* Deterministic winner among the active requests. The ATU owns the PA while
+ * tuning; calibration sources take priority over voice/host PTT so their path
+ * and signal inhibit apply; the SWR scan never takes over another source. */
+static AppPttSource source_from_flags_locked(SdrModulation tx_mode) {
+    if (s_status.atu_tune) {
+        return APP_PTT_SOURCE_ATU_TUNE;
+    }
+    if (s_status.two_tone) {
+        return APP_PTT_SOURCE_TWO_TONE;
+    }
+    if (s_status.tandem_cal) {
+        return APP_PTT_SOURCE_TANDEM_CAL;
+    }
+    if (s_status.calib) {
+        return APP_PTT_SOURCE_CALIB;
+    }
+    if (s_status.hptt) {
+        return APP_PTT_SOURCE_HPTT;
+    }
+    if (s_status.iptt) {
+        return APP_PTT_SOURCE_IPTT;
+    }
+    if (s_status.civptt) {
+        return APP_PTT_SOURCE_CIVPTT;
+    }
+    if (s_status.mtx && !modulation_is_cw(tx_mode)) {
+        return APP_PTT_SOURCE_MTX;
+    }
+    if (s_status.cwkey) {
+        return APP_PTT_SOURCE_CWKEY;
+    }
+    if (s_status.swr_scan) {
+        return APP_PTT_SOURCE_SWR_SCAN;
+    }
+    return APP_PTT_SOURCE_NONE;
+}
+
+static void set_host_flag(bool *field, bool on) {
     bool changed;
-    bool was_active;
     AppPttSource cur;
     uint32_t key = Bsp_Irq_SaveLow();
 
-    was_active = any_source_active_locked();
     changed = *field != on;
     *field = on;
-    if (on && !was_active) {
-        s_source = source;
-    }
-    if (!any_source_active_locked()) {
-        s_source = APP_PTT_SOURCE_NONE;
-    }
+    s_source = source_from_flags_locked(App_RadioState_GetTxMode());
     cur = s_source;
     Bsp_Irq_RestoreLow(key);
 
@@ -78,28 +109,25 @@ static void update_scan_output(void) {
     s_swr_scan_out = on;
     Bsp_Irq_RestoreLow(key);
 
-    App_Radio_SetTuneCarrier(on);
+    App_Radio_SetTuneCarrier(
+        on ? (App_Nvram_TxAllowed(App_RadioState_GetTxFreq())
+                  ? APP_RADIO_TUNE_CARRIER_ON
+                  : APP_RADIO_TUNE_CARRIER_BLANK)
+           : APP_RADIO_TUNE_CARRIER_OFF);
     App_Alc_SetSwrScanActive(on);
 }
 
 /* No logs, no delays and no hardware access in ISR context. */
 static void ptt_exti_cb(void *ctx) {
     bool on;
-    bool was_active;
     AppPttSource cur;
     uint32_t key;
 
     (void)ctx;
     on = Bsp_Board_IsExtMicPttPressed();
     key = Bsp_Irq_SaveLow();
-    was_active = any_source_active_locked();
     s_status.hptt = on;
-    if (on && !was_active) {
-        s_source = APP_PTT_SOURCE_HPTT;
-    }
-    if (!any_source_active_locked()) {
-        s_source = APP_PTT_SOURCE_NONE;
-    }
+    s_source = source_from_flags_locked(App_RadioState_GetTxMode());
     cur = s_source;
     Bsp_Irq_RestoreLow(key);
     App_Radio_SetTxSource(cur);
@@ -109,54 +137,84 @@ static void ptt_exti_cb(void *ctx) {
 /* ATU tune, SWR scan, calibration and the two-tone/tandem-match calibration
  * key the PA without the modulator, so they are allowed in any modulation.
  * Every other source needs a TX modulator. */
-static bool tx_mode_allowed(const AppPttStatus *st, bool scan_active) {
+static bool tx_mode_allowed(const AppPttStatus *st, bool swr_scan_active) {
     if (st->atu_tune || st->calib || st->two_tone || st->tandem_cal ||
-        scan_active) {
+        swr_scan_active) {
         return true;
     }
     return Sdr_Tx_ModeSupported(App_RadioState_GetTxMode());
 }
 
-/* Split, RIT and XIT are already folded into GetTxFreq(). The SWR scan is an
- * antenna measurement over the whole 1.5..54 MHz range, and the two-tone and
- * tandem-match calibrations are bench tools with their own frequency control, so
- * all bypass the NVRAM transmit ranges and keep only the absolute upper limit. */
-static bool tx_freq_allowed(bool wide) {
-    uint32_t freq = App_RadioState_GetTxFreq();
-
-    if (freq == 0u || freq > BOARD_TX_FREQ_MAX_HZ) {
+/* Split, RIT and XIT are already folded into GetTxFreq(). The SWR scan and the
+ * two-tone/tandem-match calibrations keep only the absolute upper limit here;
+ * the scan carrier itself is gated by App_Nvram_TxAllowed() on every frequency
+ * change so a sweep across disallowed ranges stays keyed but emits nothing. */
+bool App_Ptt_TxFreqAllowed(uint32_t freq_hz, AppPttSource source) {
+    if (freq_hz == 0u || freq_hz > BOARD_TX_FREQ_MAX_HZ) {
         return false;
     }
-    if (wide) {
+    if (source == APP_PTT_SOURCE_SWR_SCAN ||
+        source == APP_PTT_SOURCE_TWO_TONE ||
+        source == APP_PTT_SOURCE_TANDEM_CAL) {
         return true;
     }
-    return App_Nvram_TxAllowed(freq);
+    return App_Nvram_TxAllowed(freq_hz);
 }
 
 static void app_ptt_evaluate(void) {
     AppPttStatus st;
-    uint32_t key = Bsp_Irq_SaveLow();
+    AppPttSource cur;
+    SdrModulation tx_mode;
+    uint32_t key;
+    AppRadioMode mode = App_Radio_GetRadioMode();
+    bool swr_scan_active;
+    bool swr_scan_request;
+    bool tx_requested;
+
+    if (App_Radio_TakeEmergencyRx() && mode == APP_RADIO_MODE_TX) {
+        (void)App_Radio_SetRadioMode(APP_RADIO_MODE_RX);
+        mode = App_Radio_GetRadioMode();
+        LOG_DEBUG("tx off (emergency)");
+    }
+
+    tx_mode = App_RadioState_GetTxMode();
+    key = Bsp_Irq_SaveLow();
+    s_source = source_from_flags_locked(tx_mode);
+    cur = s_source;
     st = s_status;
     Bsp_Irq_RestoreLow(key);
 
+    update_scan_output();
+
     /* A tune owns the PA until it finishes; the scan must not preempt it before
      * the ATU has set its own TX source. */
-    bool scan_active  = App_Ptt_IsSwrScanActive();
-    bool scan_request = scan_active && !App_Atu_IsTuning();
-    bool request = (st.mtx && !modulation_is_cw(App_RadioState_GetTxMode())) ||
+    swr_scan_active  = App_Ptt_IsSwrScanActive();
+    swr_scan_request = swr_scan_active && !App_Atu_IsTuning();
+    tx_requested = (st.mtx && !modulation_is_cw(tx_mode)) ||
                    st.iptt || st.civptt || st.hptt || st.cwkey ||
                    st.calib || st.atu_tune || st.two_tone || st.tandem_cal ||
-                   scan_request;
-    bool wide = scan_active || st.two_tone || st.tandem_cal;
-    AppRadioMode mode = App_Radio_GetRadioMode();
+                   swr_scan_request;
 
-    if (!request) {
+    if (!tx_requested) {
         set_blocked(false);
+        App_Radio_SetTxSource(cur);
         if (mode == APP_RADIO_MODE_TX) {
             (void)App_Radio_SetRadioMode(APP_RADIO_MODE_RX);
-            LOG_DEBUG("tx off (no ptt sources)");
+            LOG_DEBUG("tx exit (no ptt sources)");
+        } else {
+            s_applied_source = APP_PTT_SOURCE_NONE;
         }
         return;
+    }
+
+    if (mode == APP_RADIO_MODE_TX && App_Radio_TxExitPending()) {
+        App_Radio_CancelTxExit();
+    }
+
+    App_Radio_SetTxSource(cur);
+    if (mode == APP_RADIO_MODE_TX && cur != s_applied_source) {
+        App_Radio_ApplyAudioForTx();
+        s_applied_source = cur;
     }
 
     /* Voice recording owns the RX audio path; no source may key TX while it is
@@ -171,18 +229,25 @@ static void app_ptt_evaluate(void) {
         return; /* wait until every source is released */
     }
 
+    /* The tune owns the transition from its first request until it takes TX
+     * ownership; other PTT sources must not key TX while its relays move. */
+    if (App_Atu_IsTuning() && !st.atu_tune) {
+        return;
+    }
+
     if (mode == APP_RADIO_MODE_RX) {
-        if (!tx_mode_allowed(&st, scan_active)) {
+        if (!tx_mode_allowed(&st, swr_scan_active)) {
             set_blocked(true);
             LOG_DEBUG("tx refused, mode %u has no modulator",
                       (unsigned)App_RadioState_GetTxMode());
-        } else if (!tx_freq_allowed(wide)) {
+        } else if (!App_Ptt_TxFreqAllowed(App_RadioState_GetTxFreq(), cur)) {
             set_blocked(true);
             LOG_WARN("tx refused, frequency not allowed");
         } else if (App_Radio_SetRadioMode(APP_RADIO_MODE_TX) != 0) {
             set_blocked(true);
             LOG_WARN("tx refused, latched until sources release");
         } else {
+            s_applied_source = cur;
             LOG_DEBUG("tx on (mtx %u iptt %u civptt %u hptt %u calh %u)",
                       (unsigned)st.mtx, (unsigned)st.iptt,
                       (unsigned)st.civptt, (unsigned)st.hptt,
@@ -195,10 +260,9 @@ int App_Ptt_Init(void) {
     AppPttSource cur;
     uint32_t key = Bsp_Irq_SaveLow();
     s_status.hptt = Bsp_Board_IsExtMicPttPressed();
-    if (s_status.hptt) {
-        s_source = APP_PTT_SOURCE_HPTT;
-    }
+    s_source = source_from_flags_locked(App_RadioState_GetTxMode());
     cur = s_source;
+    s_applied_source = APP_PTT_SOURCE_NONE;
     Bsp_Irq_RestoreLow(key);
     App_Radio_SetTxSource(cur);
 
@@ -220,36 +284,36 @@ int App_Ptt_Init(void) {
 }
 
 void App_Ptt_SetMtx(bool on) {
-    set_host_flag(&s_status.mtx, on, APP_PTT_SOURCE_MTX);
+    set_host_flag(&s_status.mtx, on);
 }
 
 void App_Ptt_SetIptt(bool on) {
-    set_host_flag(&s_status.iptt, on, APP_PTT_SOURCE_IPTT);
+    set_host_flag(&s_status.iptt, on);
 }
 
 void App_Ptt_SetCivPtt(bool on) {
-    set_host_flag(&s_status.civptt, on, APP_PTT_SOURCE_CIVPTT);
+    set_host_flag(&s_status.civptt, on);
 }
 
 void App_Ptt_SetCwKey(bool on) {
-    set_host_flag(&s_status.cwkey, on, APP_PTT_SOURCE_CWKEY);
+    set_host_flag(&s_status.cwkey, on);
 }
 
 void App_Ptt_SetAtuTune(bool on) {
-    set_host_flag(&s_status.atu_tune, on, APP_PTT_SOURCE_ATU_TUNE);
+    set_host_flag(&s_status.atu_tune, on);
 }
 
 void App_Ptt_SetSwrScan(bool on) {
-    set_host_flag(&s_status.swr_scan, on, APP_PTT_SOURCE_SWR_SCAN);
+    set_host_flag(&s_status.swr_scan, on);
     update_scan_output();
 }
 
 void App_Ptt_SetTwoTone(bool on) {
-    set_host_flag(&s_status.two_tone, on, APP_PTT_SOURCE_TWO_TONE);
+    set_host_flag(&s_status.two_tone, on);
 }
 
 void App_Ptt_SetTandemCal(bool on) {
-    set_host_flag(&s_status.tandem_cal, on, APP_PTT_SOURCE_TANDEM_CAL);
+    set_host_flag(&s_status.tandem_cal, on);
 }
 
 bool App_Ptt_IsSwrScanActive(void) {
@@ -257,7 +321,16 @@ bool App_Ptt_IsSwrScanActive(void) {
 }
 
 void App_Ptt_SetCalibrate(bool on) {
-    set_host_flag(&s_status.calib, on, APP_PTT_SOURCE_CALIB);
+    set_host_flag(&s_status.calib, on);
+}
+
+void App_Ptt_RefreshSwrScanEmission(uint32_t tx_freq_hz) {
+    if (App_Ptt_GetSource() != APP_PTT_SOURCE_SWR_SCAN) {
+        return;
+    }
+    App_Radio_SetTuneCarrier(App_Nvram_TxAllowed(tx_freq_hz)
+                                 ? APP_RADIO_TUNE_CARRIER_ON
+                                 : APP_RADIO_TUNE_CARRIER_BLANK);
 }
 
 AppPttSource App_Ptt_GetSource(void) {
@@ -267,21 +340,19 @@ AppPttSource App_Ptt_GetSource(void) {
     return source;
 }
 
-/* Called from app_protect. Only a source that was active at that moment has to
- * stay blocked until it is released. The RX transition lives here so callers
- * do not need to know or check the radio mode. */
+/* Called from protection/guard ISR context. Any source active at that moment
+ * stays latched until it is released. Hardware kill is ISR-safe; the full RX
+ * switch runs in app_ptt_evaluate after the PTT event. */
 void App_Ptt_ForceRx(void) {
     uint32_t key = Bsp_Irq_SaveLow();
-    if (s_status.mtx || s_status.iptt || s_status.civptt || s_status.hptt ||
-        s_status.calib || s_status.atu_tune || s_status.swr_scan ||
-        s_status.two_tone || s_status.tandem_cal) {
+
+    if (any_source_active_locked()) {
         s_status.blocked = true;
     }
     Bsp_Irq_RestoreLow(key);
 
-    if (App_Radio_GetRadioMode() == APP_RADIO_MODE_TX) {
-        (void)App_Radio_SetRadioMode(APP_RADIO_MODE_RX);
-    }
+    App_Radio_EmergencyTxOff();
+    App_Scheduler_Notify(APP_SCHED_EV_PTT);
 }
 
 void App_Ptt_GetStatus(AppPttStatus *out) {

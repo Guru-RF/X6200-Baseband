@@ -21,6 +21,9 @@
 /* Retry logs are throttled: first failure and then every N attempts. */
 #define PCA9535_RETRY_LOG_EVERY 100u
 
+/* Bound one relay sequence; after this the owner must stop retrying. */
+#define PCA9535_SEQ_TIMEOUT_MS 500u
+
 typedef struct {
     uint8_t  addr7;
     uint16_t shadow;
@@ -169,10 +172,16 @@ int Drv_Pca9535_SequenceStart(DrvPca9535Sequence *seq) {
         return -EBUSY;
     }
 
-    seq->phase    = 0u;
-    seq->retry    = 0u;
-    seq->deadline = Bsp_Time_GetMs() + seq->step_ms;
-    seq->active   = true;
+    {
+        uint32_t now = Bsp_Time_GetMs();
+
+        seq->phase    = 0u;
+        seq->retry    = 0u;
+        seq->deadline = now + seq->step_ms;
+        seq->start_ms = now;
+        seq->active   = true;
+        seq->failed   = false;
+    }
 
     rc = pca9535_apply_masked(d, seq->mask, seq->values[0]);
     if (rc == 0) {
@@ -194,36 +203,58 @@ int Drv_Pca9535_SequenceTick(DrvPca9535Sequence *seq) {
     if (seq == 0 || !seq->active) {
         return 0;
     }
-    if ((int32_t)(Bsp_Time_GetMs() - seq->deadline) < 0) {
-        return 0;
-    }
-    d = pca9535_find(seq->addr7);
-    if (d == 0) {
-        return -ENODEV;
-    }
+    {
+        uint32_t now = Bsp_Time_GetMs();
 
-    rc = pca9535_apply_masked(d, seq->mask, seq->values[seq->phase]);
-    if (rc != 0) {
-        if (seq->retry == 0u || (seq->retry % PCA9535_RETRY_LOG_EVERY) == 0u) {
-            LOG_WARN("sequence 0x%02X phase %u failed (%d), retrying",
-                     (unsigned)seq->addr7, (unsigned)seq->phase, rc);
+        if ((int32_t)(now - seq->deadline) < 0) {
+            return 0;
         }
-        seq->retry++;
-        return rc;
-    }
+        d = pca9535_find(seq->addr7);
+        if (d == 0) {
+            return -ENODEV;
+        }
 
-    seq->retry = 0u;
-    seq->phase++;
-    if (seq->phase >= seq->count) {
-        seq->active = false;
-    } else {
-        seq->deadline = Bsp_Time_GetMs() + seq->step_ms;
+        rc = pca9535_apply_masked(d, seq->mask, seq->values[seq->phase]);
+        if (rc != 0) {
+            if (seq->retry == 0u ||
+                (seq->retry % PCA9535_RETRY_LOG_EVERY) == 0u) {
+                LOG_WARN("sequence 0x%02X phase %u failed (%d), retrying",
+                         (unsigned)seq->addr7, (unsigned)seq->phase, rc);
+            }
+            seq->retry++;
+            if ((uint32_t)(now - seq->start_ms) >= PCA9535_SEQ_TIMEOUT_MS) {
+                LOG_ERROR("sequence 0x%02X phase %u failed (%d), aborting",
+                          (unsigned)seq->addr7, (unsigned)seq->phase, rc);
+                seq->active = false;
+                seq->failed = true;
+            }
+            return rc;
+        }
+
+        seq->retry = 0u;
+        seq->phase++;
+        if (seq->phase >= seq->count) {
+            seq->active = false;
+        } else {
+            uint32_t next = seq->deadline + seq->step_ms;
+
+            /* Keep the fixed-grid schedule; after retries restart the dwell
+             * from the successful write so the relay sees a full pulse. */
+            if ((int32_t)(next - now) <= 0) {
+                next = now + seq->step_ms;
+            }
+            seq->deadline = next;
+        }
     }
     return 0;
 }
 
 bool Drv_Pca9535_SequenceBusy(const DrvPca9535Sequence *seq) {
     return seq != 0 && seq->active;
+}
+
+bool Drv_Pca9535_SequenceFailed(const DrvPca9535Sequence *seq) {
+    return seq != 0 && seq->failed;
 }
 
 int Drv_Pca9535_Init(void) {

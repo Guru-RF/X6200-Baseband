@@ -5,10 +5,11 @@
 
 /*
  * ADC1 monitoring scan: 6 channels in CubeMX rank order (IN1..IN5, IN8),
- * DMA1_Stream7 circular into a D2 buffer. Drv_AdcMon_Init() calibrates the
- * ADC and starts continuous conversions; the DMA completion ISR copies each
- * finished scan out of the DMA buffer. Drv_AdcMon_Sample() waits for the next
- * completed scan as a liveness check before the caller reads the latest copy.
+ * DMA1_Stream7 circular into a double-buffered D2 buffer. Drv_AdcMon_Init()
+ * calibrates the ADC and starts continuous conversions; the half/full transfer
+ * ISRs copy the finished scan out of the half the DMA is not filling.
+ * Drv_AdcMon_Sample() waits for the next completed scan as a liveness check
+ * before the caller reads the latest copy.
  *
  * Conversions implemented here: external supply voltage (IN1, scaled to its
  * full-scale value below) and the PA thermistor (IN5, DRV_ADC_MON_NTC_* model).

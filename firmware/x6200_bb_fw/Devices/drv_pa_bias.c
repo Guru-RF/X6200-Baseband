@@ -190,6 +190,18 @@ int Drv_PaBias_SetOff(bool drive_off, bool final_off) {
     return rc;
 }
 
+void Drv_PaBias_GetOff(bool *drive_off, bool *final_off) {
+    uint32_t key = Bsp_Irq_SaveLow();
+
+    if (drive_off != 0) {
+        *drive_off = s_drive_off;
+    }
+    if (final_off != 0) {
+        *final_off = s_final_off;
+    }
+    Bsp_Irq_RestoreLow(key);
+}
+
 int Drv_PaBias_SetOffset(int16_t drive_offset, int16_t final_offset) {
     uint32_t key;
     int      rc = 0;

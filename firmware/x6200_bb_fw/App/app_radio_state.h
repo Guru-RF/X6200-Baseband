@@ -107,16 +107,17 @@ void App_RadioState_SetCwPaddleMode(SdrCwPaddleMode mode);
 void App_RadioState_SetCwVol(uint8_t cwvol);
 void App_RadioState_SetCwTrain(bool training);
 /*
- * CW timing from hostlink cmd34: qsk_time in ms (0..1000) and the dah/dot
- * duration ratio in tenths (25..45 = 2.5..4.5). Out-of-range values are
- * clamped to those bounds.
+ * CW timing from hostlink cmd34: qsk_time in ms and the dah/dot duration ratio
+ * in tenths. Out-of-range values are clamped to SDR_CW_QSK_TIME_MS_MIN/MAX and
+ * the ratio bounds (25..45 = 2.5..4.5).
  */
 void App_RadioState_SetCwQskTimeAndRatio(uint32_t qsk_ms,
                                          uint32_t dash_ratio_x10);
 
 /*
  * att/pre are per-VFO and pushed for the active VFO only; rfg and txpwr are
- * global. txpwr is the TX power setpoint in watts (0 = 0 W).
+ * global. txpwr is the TX power setpoint in watts, clamped to
+ * BOARD_TX_MIN_POWER_W..BOARD_TX_MAX_POWER_W.
  */
 void    App_RadioState_SetAtt(AppRadioVfo vfo, bool on);
 void    App_RadioState_SetPre(AppRadioVfo vfo, bool on);

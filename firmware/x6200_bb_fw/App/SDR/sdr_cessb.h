@@ -12,6 +12,8 @@
 /*
  * Controlled-Envelope Single-Sideband (CESSB) for the SSB transmit path.
  *
+ * A slow peak tracker backs off the requested gain on sustained signals
+ * to limit in-band distortion while preserving the boost on isolated peaks.
  * The IQ band is shifted to DC, scaled, delayed, magnitude-clipped, and the
  * clipping error is low-pass filtered and added back to the delayed signal
  * before shifting back.  This raises the average PEP for the same peak
@@ -33,8 +35,8 @@
 
 void Sdr_Cessb_Init(uint32_t low_hz, uint32_t high_hz);
 
-/* Enable flag and level in dB (clamped to 0..6 dB).  Task context; applied at
- * the next processed block boundary. */
+/* Enable flag and maximum boost (clamped to 0..6 dB). Task context, applied
+ * at the next block boundary. Sustained overdrive can reduce gain below unity. */
 void Sdr_Cessb_SetParams(bool on, float level_db);
 
 /* Select the FIR row and band shift for the TX passband.  Task context; the
