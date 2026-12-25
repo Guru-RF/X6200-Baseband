@@ -12,7 +12,7 @@ stage:
   - how much of the time the ALC was limiting, and how deep.
 
 Levels are the peak of the modulator audio in dBFS, 0 dBFS = unity.  CESSB
-adds its level setting (2 dB by default) on top.
+adds up to its level setting (2 dB by default) and limits sustained drive.
 
 What the checks protect: with CESSB on, its output peak must stay under the
 ALC feed-forward ceiling (120 % of the setpoint power, +0.79 dB), so that the
@@ -30,6 +30,9 @@ input level with CESSB off (the reference), with CESSB on, and with CESSB at
 the firmware build never sets).  It reports the adjacent power and what is
 left in the notch.  It is the baseband I/Q on the host like everything here,
 not his PA comparison at 4 W, which is a bench measurement.
+
+Section 6 applies the section 3 line-in model to the same noise and speech
+at the 0.1 W USB settings. Here 0 dBFS refers to the source before the ADC.
 
 Software plane only.  The PA model is linear and the detector is ideal apart
 from its delay and floor: the figures say what the firmware does to the I/Q
@@ -390,6 +393,66 @@ def main():
               f'notched noise, CESSB on, 2 dB: adjacent power {on["opp"]:.1f} / '
               f'{on["up"]:.1f} dBc, less than {NOTCH_CORRECTION_MARGIN_DB:.0f} dB under '
               f'the run without the correction ({bare["opp"]:.1f} / {bare["up"]:.1f} dBc)')
+
+    # 6. The line input can hit the ADC rails before the modulator. Use the
+    # existing bench calibration, independently of the ideal section 5 case.
+    print(f'\n6. Host line-in, 0 dBFS +{BENCH_GAIN_DB} dB, ADC limiting, '
+          '14.1 MHz USB, 100..2900 Hz, 0.1 W')
+    print('   Last 2 s of 6 s. Opposite, upper and PAPR after ALC. Notch at each I/Q tap.')
+    print(f'{"":28s} {"opp":>7s} {"upper":>7s} {"PAPR":>6s} {"avg":>7s}'
+          f' {"iq12":>7s} {"iq48":>7s} {"alc48":>7s}')
+    line_in = dict(low=100, high=2900, freq=14100000, power=0.1, alc=1)
+    for name, stimulus in (('noise', noise), ('speech', speech)):
+        for lv in (0, *NOTCH_CESSB_DB):
+            taps = harness.run_periodic(stimulus, BENCH_GAIN_DB, adc_clip=True,
+                                        cessb=int(lv > 0), level=lv, **line_in)
+            post = measure(taps['alc48'], FS)
+            label = f'{name}, CESSB ' + (f'+{lv:g} dB' if lv else 'off')
+            line = (f'{label:28s} {post["opp"]:7.1f} {post["up"]:7.1f}'
+                    f' {post["papr"]:6.2f} {post["avg"]:7.2f}')
+            if name == 'noise':
+                for tap, rate in (('iq12', 12000), ('iq48', FS), ('alc48', FS)):
+                    depth = notch_db(taps[tap], rate)
+                    line += f' {depth:7.1f}'
+                    check(depth <= NOTCH_FLOOR_DB,
+                          f'line-in {label}: notch {depth:.1f} dB at {tap}, '
+                          f'floor {NOTCH_FLOOR_DB:.1f} dB')
+            print(line)
+            if not lv:
+                reference = post
+                continue
+            # At 0.1 W the model stays at its cold calibration gain. Check
+            # for gain modulation instead of comparing that gain to unity.
+            check(np.ptp(taps['gain']) < 0.001, f'line-in {label}: ALC gain varied')
+            check(post['opp'] < -65 and post['up'] < (-60 if name == 'noise' else -55),
+                  f'line-in {label}: adjacent power {post["opp"]:.1f} / '
+                  f'{post["up"]:.1f} dBc')
+            if name == 'noise':
+                # Backing off continuous drive costs power. Preserve some
+                # crest reduction and reject a blanket attenuation fix.
+                check(post['papr'] < reference['papr'] - 0.5 and
+                      post['avg'] > reference['avg'] - 2,
+                      f'line-in {label}: lost crest benefit or excessive backoff')
+            else:
+                check(reference['papr'] - post['papr'] > (2 if lv == 2 else 3.5),
+                      f'line-in {label}: lost speech crest reduction')
+                check(post['avg'] - reference['avg'] > (1 if lv == 2 else 3),
+                      f'line-in {label}: lost speech power gain')
+
+    # A quiet signal immediately after re-key must get its full boost even
+    # when the previous transmission ended with sustained gain reduction.
+    loud = np.clip(upsample2(noise) * 10 ** (BENCH_GAIN_DB / 20), -1, 1)
+    quiet = 0.2 * tone
+    fresh = harness.run(quiet, level=6, **line_in)['iq12']
+    keyed = harness.run(np.concatenate((loud, loud, quiet)), level=6,
+                        rekey=2 * len(loud) / FS, **line_in)
+    first, second = np.split(keyed['alc48'][:2 * len(loud)], 2)
+    settled = notch_db(second, FS)
+    print(f'   Noise +6 dB, first period {notch_db(first, FS):.1f} dB, '
+          f'second period {settled:.1f} dB')
+    check(settled <= NOTCH_FLOOR_DB, 'line-in: drive did not settle by the second period')
+    check(np.max(np.abs(keyed['iq12'][-len(fresh):] - fresh)) < 1e-5,
+          'line-in: sustained drive reduction carried over to the next transmission')
 
     if failures:
         print('\nFAIL')
