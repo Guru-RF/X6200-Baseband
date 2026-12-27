@@ -81,8 +81,9 @@ int Drv_Codec_SetHPLGain(bool on, int8_t level);
 // SPEAKER/phones
 int Drv_Codec_SetHPRGain(bool on, int8_t level);
 
-// Unused
-int Drv_Codec_SetLOLGain(bool on, int8_t level);
-
-// USB out
-int Drv_Codec_SetLORGain(bool on, int8_t level);
+/*
+ * USB out (DEV port): LOR and LOL together, both unmuted at the same driver
+ * gain and both fed from the right DAC. There is no call that sets one line
+ * output alone, so neither can be left muted.
+ */
+int Drv_Codec_SetUsbOutGain(int8_t level);

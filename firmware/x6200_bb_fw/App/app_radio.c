@@ -1010,7 +1010,7 @@ static void audio_apply_usb(void) {
 }
 
 static int8_t usb_lor_gain(uint8_t loutg) {
-    /* loutg is the host line-out byte; USB (LOR) shares the speaker DAC, whose
+    /* loutg is the host line-out byte; USB (LOR, LOL) shares the speaker DAC, whose
      * base sits below the host DAC, so the driver gain is shifted up. */
     int gain = (int)loutg + 8;
 
@@ -1027,7 +1027,7 @@ static void audio_apply_loutg(void) {
     if (s_loutg_valid && loutg == s_applied_loutg) {
         return;
     }
-    rc = Drv_Codec_SetLORGain(true, usb_lor_gain(loutg));
+    rc = Drv_Codec_SetUsbOutGain(usb_lor_gain(loutg));
     if (rc == 0) {
         s_applied_loutg = loutg;
         s_loutg_valid   = true;
@@ -1473,8 +1473,7 @@ int App_Radio_Init(void) {
 
     /* Analog driver trim for the host line; tune on hardware. */
     Drv_Codec_SetHPLGain(true, 11); // HOST out
-    Drv_Codec_SetLOLGain(false, 15);
-    Drv_Codec_SetLORGain(true, usb_lor_gain(0u)); // USB out
+    Drv_Codec_SetUsbOutGain(usb_lor_gain(0u)); // USB out, LOR and LOL
     audio_apply_hpr();              // SPEAKER/phones, from the initial rxvol
 
     /* The radio stays APP_RADIO_MODE_OFF until the host configuration commits

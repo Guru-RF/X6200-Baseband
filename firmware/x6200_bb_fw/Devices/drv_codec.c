@@ -60,12 +60,16 @@
 
 /*
  * Output routing (page 1 R12..R15). HPL (host out) takes the left DAC
- * non-inverted (D3). HPR (speaker/phones) and LOR (USB out) take the right DAC
- * (D3). LOL is unused.
+ * non-inverted (D3). HPR (speaker/phones) and both line outputs take the right
+ * DAC: LOR from its positive terminal (D3), LOL from its negative terminal
+ * (R14 D4, the only right-DAC route LOL has, SLAA557). The DEV-port USB codec
+ * hears nothing from LOR alone on the measured radio (#10), so the USB output
+ * is driven on both pins. LOL must stay off the left DAC (D3): that one runs
+ * 31 dB hotter and carries the microphone during voice recording.
  */
 #define AIC3204_ROUTE_HPL_DACL_P    0x08u
 #define AIC3204_ROUTE_HPR_DACR_P    0x08u
-#define AIC3204_ROUTE_LOL_DACL      0x08u
+#define AIC3204_ROUTE_LOL_DACR_N    0x10u
 #define AIC3204_ROUTE_LOR_DACR      0x08u
 
 /*
@@ -174,7 +178,7 @@ static const DrvCodecRegWrite s_init_seq_post[] = {
     { AIC3204_PAGE_1, 0x09u, 0x3Fu }, /* Output Driver Power Control */
     { AIC3204_PAGE_1, AIC3204_P1_REG_HPL_ROUTING, AIC3204_ROUTE_HPL_DACL_P },
     { AIC3204_PAGE_1, AIC3204_P1_REG_HPR_ROUTING, AIC3204_ROUTE_HPR_DACR_P },
-    { AIC3204_PAGE_1, AIC3204_P1_REG_LOL_ROUTING, AIC3204_ROUTE_LOL_DACL },
+    { AIC3204_PAGE_1, AIC3204_P1_REG_LOL_ROUTING, AIC3204_ROUTE_LOL_DACR_N },
     { AIC3204_PAGE_1, AIC3204_P1_REG_LOR_ROUTING, AIC3204_ROUTE_LOR_DACR },
     { AIC3204_PAGE_1, AIC3204_P1_REG_HP_GAIN_L, 0x40u }, /* HPL Driver Gain */
     { AIC3204_PAGE_1, AIC3204_P1_REG_HP_GAIN_R, 0x40u }, /* HPR Driver Gain */
@@ -505,20 +509,17 @@ int Drv_Codec_SetHPRGain(bool on, int8_t level) {
     return rc;
 }
 
-int Drv_Codec_SetLOLGain(bool on, int8_t level) {
+int Drv_Codec_SetUsbOutGain(int8_t level) {
     int rc;
-    rc = SetOutGain(AIC3204_P1_REG_LO_GAIN_L, on, level);
-    if (rc != 0) {
-        LOG_DEBUG("SetLOLGain gain failed (%d)", rc);
-    }
-    return rc;
-}
 
-int Drv_Codec_SetLORGain(bool on, int8_t level) {
-    int rc;
-    rc = SetOutGain(AIC3204_P1_REG_LO_GAIN_R, on, level);
+    rc = SetOutGain(AIC3204_P1_REG_LO_GAIN_R, true, level);
     if (rc != 0) {
-        LOG_DEBUG("SetLORGain gain failed (%d)", rc);
+        LOG_DEBUG("SetUsbOutGain LOR failed (%d)", rc);
+        return rc;
+    }
+    rc = SetOutGain(AIC3204_P1_REG_LO_GAIN_L, true, level);
+    if (rc != 0) {
+        LOG_DEBUG("SetUsbOutGain LOL failed (%d)", rc);
     }
     return rc;
 }
