@@ -34,7 +34,11 @@
 #define SDR_AGC_NOISE_RISE_S        (10.0f)
 #define SDR_AGC_NOISE_FALL_S        (1.0f)
 #define SDR_AGC_GAIN_FLOOR          (1e-5f)
-#define SDR_AGC_OFF_GAIN_DB         (70.0f)
+/* Fixed gain while the AGC is off. With OpenX6X00's default RF gain (63 of
+ * 100, 18.5 dB of attenuation) an idle band comes out 14 dB under AUTO, as on
+ * Xiegu's firmware. Do not raise it further: an S9 carrier at full RF gain
+ * already takes the host line DAC to full scale. */
+#define SDR_AGC_OFF_GAIN_DB         (80.0f)
 #define SDR_AGC_MIN_NOISE_DB        (-240.0f)
 
 #define SDR_AGC_AUTO_FAST_ATTACK_MS     (1.5f)

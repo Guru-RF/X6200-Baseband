@@ -18,8 +18,11 @@ PCA9535_SRCS = test_pca9535.c ../Devices/drv_pca9535.c
 COBS_SRCS    = test_cobs.c ../App/app_cobs.c
 COMP_SRCS    = test_compressor.c ../App/SDR/sdr_compressor.c
 CODEC_SRCS   = test_codec.c ../Devices/drv_codec.c
+AGC_SRCS     = test_agc.c ../App/SDR/sdr_agc.c \
+               $(CMSIS)/Source/SupportFunctions/arm_copy_f32.c \
+               $(CMSIS)/Source/BasicMathFunctions/arm_scale_f32.c
 CMSIS        = ../Middlewares/Third_Party/ARM_CMSIS
-BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_codec
+BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_codec test_agc
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
@@ -74,6 +77,11 @@ test_compressor: $(COMP_SRCS)
 	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(COMP_SRCS) -lm
 
 # -Wno-ignored-qualifiers: sdr_spectrum.h returns a const bool.
+test_agc: $(AGC_SRCS)
+	$(CC) $(CFLAGS) -Wno-ignored-qualifiers -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 \
+	    -Istubs_comp -I../App -I../App/SDR $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude \
+	    -o $@ $(AGC_SRCS) -lm
+
 tx_chain_harness: $(TX_DEPS)
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
 
@@ -87,6 +95,7 @@ run: $(BINS)
 	./test_cobs
 	./test_compressor
 	./test_codec
+	./test_agc
 
 clean:
 	rm -f $(BINS) tx_chain_harness
