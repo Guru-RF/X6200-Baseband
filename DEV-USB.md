@@ -1,9 +1,10 @@
 # DEV-port USB receive silent on 1.2.4 (#10)
 
-**The second line output (LOL) is now driven with the receive audio. This is a
-test change: it has not been flashed or heard on a radio.** The DEV port was
-measured and its capture is a flat floor while LOR, the pin this tree calls
-"USB out", is unmuted. LOL was the only codec output the firmware kept muted.
+**The second line output (LOL) is driven with the receive audio.** On the bench
+X6200 (hardware 1.0.1) the DEV-port capture was a flat floor while LOR, the
+pin this tree calls "USB out", was unmuted. LOL was the only codec output the
+firmware kept muted. With this change flashed, the same capture rose from
+−71.9 dBFS to −17.9 dBFS.
 
 Based on `25c11e7` (v1.2.4-rfg1). Paths are under `firmware/x6200_bb_fw/`.
 This note adds to `USB-RX-10.md` in the `hard-usb-rx-10` worktree.
@@ -52,15 +53,23 @@ C-Media capture on this radio.
 On transmit LOL now carries the monitor audio and sidetone, as LOR already
 does, because both follow the right DAC.
 
-## What is still not proven
+## What the flash showed
 
-That the C-Media is on LOL. The measurement rules LOR out; LOL follows by
-elimination among the codec pins. If the DEV capture is still at the floor
-with this build, the gate is outside the codec and only a capture of what
-Xiegu 1.0.8 does on I2C1 and the MCU pins will show it.
+Flashed on 2026-12-27 as `dev-usb-lol.xgf` (the same change, still reporting
+`1.2.4-rfg1`). The writer refused the name `x6200_bb_fw_dev-usb.xgf` because
+that prefix is reserved for published base releases. The flash log ended
+`END 0`.
 
-The check is the same measurement with this build flashed: the capture should
-rise well above −72 dBFS and follow the Line-out setting.
+The same Mac, the same card, capture still at +23 dB with auto gain on:
+
+| | Before | After |
+|---|---|---|
+| RMS | −71.9 dBFS | −17.9 dBFS |
+| Peak | −58.7 dBFS (38 counts) | −4.8 dBFS (18785 counts) |
+| 200 ms windows | −72.1 to −71.6 | −18.2 to −17.4 |
+
+The C-Media on this radio is on LOL. KD0QPC's Windows machine has not been
+retested, so issue #10 stays open. The Line-out setting was not stepped.
 
 ## Tests
 
@@ -89,7 +98,6 @@ I ran it against the old behaviour by reverting one line at a time:
 | LOL gain written muted | 10 failures, exit 1 |
 
 The Release firmware also cross-compiles with the change (flash 75.7 % used).
-It was built in a scratch folder and not flashed.
 
 ## Background from the first pass
 
@@ -108,5 +116,6 @@ It was built in a scratch folder and not flashed.
 
 ## State of the branch
 
-One commit on `ai/dev-usb` on top of `25c11e7`. Nothing was pushed, flashed or
-posted on GitHub, and no version was bumped.
+The codec change is `49dfe4b` on `ai/dev-usb`, on top of `25c11e7`. The
+version string is `1.2.4-rfg3`. The bench radio ran the change before that
+string was bumped, so it still answered `1.2.4-rfg1`.
