@@ -12,17 +12,19 @@ CC      ?= gcc
 CFLAGS  ?= -std=c11 -Wall -Wextra -Werror -O2
 INCLUDES = -I../Devices -I../Platform -Istubs
 
+CMSIS        = ../Middlewares/Third_Party/ARM_CMSIS
 NVRAM_SRCS   = test_nvram.c ../Devices/drv_nvram.c ../Devices/drv_eeprom.c
 HM_KEY_SRCS  = test_hm_key.c ../Devices/drv_hm_key_decode.c
 PCA9535_SRCS = test_pca9535.c ../Devices/drv_pca9535.c
 COBS_SRCS    = test_cobs.c ../App/app_cobs.c
-COMP_SRCS    = test_compressor.c ../App/SDR/sdr_compressor.c
+COMP_SRCS    = test_compressor.c ../App/SDR/sdr_compressor.c \
+               $(CMSIS)/Source/FilteringFunctions/arm_biquad_cascade_df1_f32.c \
+               $(CMSIS)/Source/FilteringFunctions/arm_biquad_cascade_df1_init_f32.c
 CODEC_SRCS   = test_codec.c ../Devices/drv_codec.c
 AGC_SRCS     = test_agc.c ../App/SDR/sdr_agc.c \
                $(CMSIS)/Source/SupportFunctions/arm_copy_f32.c \
                $(CMSIS)/Source/BasicMathFunctions/arm_scale_f32.c
 STATE_SRCS   = test_radio_state.c ../App/app_radio_state.c
-CMSIS        = ../Middlewares/Third_Party/ARM_CMSIS
 BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_codec test_agc \
        test_radio_state
 

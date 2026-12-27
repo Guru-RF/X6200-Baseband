@@ -89,12 +89,16 @@ the enable flag.
 
 ## Microphone audio compression
 
-The microphone input passes through a voice compressor and a voice soft clipper
-before modulation. The compressor raises the average loudness of voice for a
-given peak level. Its threshold can be adjusted, and it can be enabled or
-disabled, from the calibration console (see [calibration.md](calibration.md)).
-Host and USB line-in audio bypass the compressor and the voice clipper. The
-AM/SAM path still applies its own asymmetric modulator clipper.
+The microphone input passes through a two-band voice compressor/expander and a
+voice soft clipper before modulation. The compressor splits the signal at a
+fixed crossover, raises the average loudness of voice for a given peak level,
+and expands quiet passages so background noise is gated. Each band has its own
+level detector, gain smoothing and threshold, and the expander threshold follows
+the measured background noise floor so the gate adapts to the room without a
+manual adjustment. The host can enable or disable the compressor and select the
+compression ratio. Host and USB line-in audio bypass the compressor and the
+voice clipper. The AM/SAM path still applies its own asymmetric modulator
+clipper.
 
 ## Controlled-envelope SSB (CESSB)
 

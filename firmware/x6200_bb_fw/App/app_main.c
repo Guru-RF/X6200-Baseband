@@ -130,9 +130,6 @@ static void app_init(void) {
         rc = App_CalAlc_Init();
     }
     if (rc == 0) {
-        rc = App_CalComp_Init();
-    }
-    if (rc == 0) {
         rc = App_CalTandem_Init();
     }
 #if APP_IMD_ENABLE

@@ -283,9 +283,9 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
          * bypass the compressor and the voice clipper. */
         if (mic_input) {
             arm_biquad_cascade_df1_f32(&s_lpf1_inst, s_audio_bpf, s_audio_bpf, n);
-            /* Copy monitor before compressor due to delay */
-            arm_copy_f32(s_audio_bpf, monitor, n);
             Sdr_Compressor_Process(s_audio_bpf, n);
+            /* Monitor the compressed audio before the voice clipper */
+            arm_copy_f32(s_audio_bpf, monitor, n);
             Sdr_SoftClipper_Process(&s_clipper_voice_cfg, s_audio_bpf,
                                     s_audio_bpf, n);
         }
