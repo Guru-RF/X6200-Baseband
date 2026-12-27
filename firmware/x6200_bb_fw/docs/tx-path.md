@@ -14,7 +14,8 @@ flowchart LR
     USB["USB line-in<br/>audio codec"] --> SELECT
     HOST["Host line-in<br/>audio codec"] --> SELECT
     SELECT --> VOICE{"Microphone input?"}
-    VOICE -->|yes| COMP["Compressor + voice clipper"]
+    VOICE -->|yes| ROT["Phase rotator"]
+    ROT --> COMP["Compressor + voice clipper"]
     VOICE -->|no| AF["TX audio filter<br/>+ resampling"]
     COMP --> AF
     AF --> MOD["Modulator<br/>per mode"]
@@ -87,18 +88,20 @@ input. Host line-in, USB line-in, digital modes and CW/CWR are left untouched.
 The profile is off or flat by default; the host supplies the per-band gains and
 the enable flag.
 
-## Microphone audio compression
+## Microphone phase rotation and compression
 
-The microphone input passes through a two-band voice compressor/expander and a
-voice soft clipper before modulation. The compressor splits the signal at a
-fixed crossover, raises the average loudness of voice for a given peak level,
-and expands quiet passages so background noise is gated. Each band has its own
-level detector, gain smoothing and threshold, and the expander threshold follows
-the measured background noise floor so the gate adapts to the room without a
-manual adjustment. The host can enable or disable the compressor and select the
-compression ratio. Host and USB line-in audio bypass the compressor and the
-voice clipper. The AM/SAM path still applies its own asymmetric modulator
-clipper.
+The microphone input first passes through a fixed all-pass phase rotator, then
+a two-band voice compressor/expander and a voice soft clipper before
+modulation. The rotator shifts the phase across the voice band so the waveform
+peaks become more symmetric around DC before compression. The compressor
+splits the signal at a fixed crossover, raises the average loudness of voice
+for a given peak level, and expands quiet passages so background noise is
+gated. Each band has its own level detector, gain smoothing and threshold, and
+the expander threshold follows the measured background noise floor so the gate
+adapts to the room without a manual adjustment. The host can enable or disable
+the compressor and select the compression ratio. Host and USB line-in audio
+bypass the rotator, the compressor and the voice clipper. The AM/SAM path still
+applies its own asymmetric modulator clipper.
 
 ## Controlled-envelope SSB (CESSB)
 

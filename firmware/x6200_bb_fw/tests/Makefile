@@ -40,6 +40,7 @@ TX_SRCS   = tx_chain_harness.c \
             ../App/SDR/sdr_cessb.c ../App/SDR/sdr_ssb.c ../App/SDR/sdr_sideband.c \
             ../App/SDR/sdr_resample.c ../App/SDR/sdr_iir.c ../App/SDR/sdr_iir_decim.c \
             ../App/SDR/sdr_halfband_decim.c ../App/SDR/sdr_compressor.c \
+            ../App/SDR/sdr_phase_rotator.c \
             ../App/SDR/sdr_soft_clipper.c ../App/SDR/sdr_audio_resample.c \
             $(CMSIS)/Source/FilteringFunctions/arm_fir_f32.c \
             $(CMSIS)/Source/FilteringFunctions/arm_fir_init_f32.c \
