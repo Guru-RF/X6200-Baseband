@@ -20,13 +20,14 @@ This repository is not affiliated with Xiegu. Flashing base firmware is at your 
 
 | Change | Why | Upstream |
 |---|---|---|
-| CESSB: two clip passes, kept under the ALC ceiling | With speech, CESSB's overshoot made the ALC peak limiter splatter. Bench: adjacent channel −38.7/−41.6 → −46.3/−47.1 dBc (capture floor) | [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9) |
+| CESSB: two-stage overshoot control, lower ALC limits (Georgy's, ahead of his merge) | With speech, CESSB's overshoot made the ALC peak limiter splatter. Host test, speech at full drive: adjacent channel −40.4/−42.0 → −83.7/−59.1 dBc. Not measured on a radio yet. Replaces our two clip passes from [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9) | [#13](https://github.com/gdyuldin/x6200_bb_fw/pull/13), open |
 | hostlink_ext: received words start at "not sent" | Writing only the CESSB word applied zeros to the TX filter, CW peak and the other words | [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9) |
 | Compressor: RMS sum rebuilt once a window | Float round-off stayed in the sum: silence read −58 dB after 30 s of loud audio, −51 dB after 2 min | [#10](https://github.com/gdyuldin/x6200_bb_fw/pull/10) |
 | CI workflow, test ignores | Build and host tests on every push and pull request | [#11](https://github.com/gdyuldin/x6200_bb_fw/pull/11) |
 
-Each change has a host test in `firmware/x6200_bb_fw/tests/`. The CESSB change also adds a TX-chain harness
-(`make -C tests run-tx`) built from the real TX sources, which fails on v1.2.4 and passes with the fix.
+Each change has a host test in `firmware/x6200_bb_fw/tests/`. The CESSB change comes with a TX-chain harness
+(`make -C tests run-tx`), built from the real TX sources, which checks that CESSB's output stays under the ALC ceiling
+and out of the adjacent channels.
 
 ## Releases
 
@@ -44,11 +45,16 @@ OpenX6X00's base updater recognises our releases by these sums (from the OpenX6X
 
 ## Bench results (X6200, dummy load, Red Pitaya on a coupler)
 
+Measured with the fixes released as `v1.2.4-rfg0`, where CESSB was our two clip passes. The two-stage CESSB and the
+lower ALC limits now in the tree have not been measured on a radio.
+
 - The firmware with these fixes flashes and runs: the base comes back in 4 s and keeps its PA-bias calibration.
+- CESSB adjacent channel, speech-like at full drive: −46.3/−47.1 dBc, the capture floor (v1.2.4: −38.7/−41.6).
 - CESSB level, speech-like at full drive on 20 m, average power against CESSB off at the same peak power: +1.4 dB at
-  the default 2.0 dB, +3.3 dB at 5.0 dB, +3.9 dB at 6.0 dB. The adjacent channel stays at the floor at every level.
-- Trade-off of the CESSB fix: it clips about 2 dB earlier. A 1500/1800 Hz two-tone at −12 dBFS a tone now has
-  in-band IMD3 of −27.5 dBc (was −38.7); out-of-band is unchanged.
+  2.0 dB (the default then; it is 0 dB now), +3.3 dB at 5.0 dB, +3.9 dB at 6.0 dB. The adjacent channel stays at the
+  floor at every level.
+- Trade-off of the two clip passes: they clip about 2 dB earlier. A 1500/1800 Hz two-tone at −12 dBFS a tone has
+  in-band IMD3 of −27.5 dBc (v1.2.4: −38.7); out-of-band is unchanged.
 - Output per mode at 1 W and 3 W settings: CW and FM reach the setting; the AM carrier is a quarter of it (the
   setting is peak power). The low CW/AM/FM power of upstream issue #4 does not occur on v1.2.4. 5 W was not tested.
 
