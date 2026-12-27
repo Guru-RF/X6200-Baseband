@@ -18,7 +18,7 @@
  *              for input=txin, which is quantised to int16 and goes through
  *              the firmware's 24 -> 48 kHz interpolator like TXIN frames.
  *   mode=usb|lsb      (usb)
- *   cessb=0|1         (1)   level=<dB> (2.0)
+ *   cessb=0|1         (1)   level=<dB> (0.0)
  *   input=host|mic|txin (host)
  *              host: line-in, mic_input = false (HPF and LPF only).
  *              mic, txin: mic_input = true (LPF1, compressor, soft clipper),
@@ -269,11 +269,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: %s in out_prefix [key=value ...]\n", argv[0]);
         return 2;
     }
+    fprintf(stderr, "alc_fast_limit_percent: %u\n",
+            (unsigned)APP_ALC_FAST_LIMIT_PERCENT);
 
     mode     = strcmp(arg_get(argc, argv, "mode", "usb"), "lsb") == 0
                    ? SDR_MOD_LSB : SDR_MOD_USB;
     cessb_on = atoi(arg_get(argc, argv, "cessb", "1")) != 0;
-    level_db = (float)atof(arg_get(argc, argv, "level", "2.0"));
+    level_db = (float)atof(arg_get(argc, argv, "level", "0.0"));
     v        = arg_get(argc, argv, "input", "host");
     input    = strcmp(v, "mic") == 0 ? IN_MIC
              : strcmp(v, "txin") == 0 ? IN_TXIN : IN_HOST;
@@ -430,8 +432,7 @@ int main(int argc, char **argv)
                 "fast_clamp %.4f fast_attacks %u\n",
                 (double)snap.k_est, (int)snap.k_valid, (double)snap.g_cal,
                 (double)snap.g_level,
-                (double)snap.fast_clamp_q15 / 32768.0,
-                (unsigned)snap.fast_attacks);
+                (double)snap.fast_clamp, (unsigned)snap.fast_attacks);
         fclose(f_alc);
         fclose(f_gain);
     }

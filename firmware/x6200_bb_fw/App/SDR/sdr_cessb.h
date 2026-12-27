@@ -12,21 +12,19 @@
 /*
  * Controlled-Envelope Single-Sideband (CESSB) for the SSB transmit path.
  *
- * A slow peak tracker backs off the requested gain on sustained signals
- * to limit in-band distortion while preserving the boost on isolated peaks.
- * The IQ band is shifted to DC, scaled, delayed, magnitude-clipped, and the
- * clipping error is low-pass filtered and added back to the delayed signal
- * before shifting back.  This raises the average PEP for the same peak
- * envelope.  Two such passes run in series: the second clips the overshoot
- * the first one leaves, so that the output peak stays under the ALC
- * feed-forward ceiling and the ALC does not have to limit it again.  Each
- * pass delays the signal by 64 samples (5.3 ms).
+ * The IQ band is shifted to DC and driven by the level setting into a two-stage
+ * controlled-envelope processor.  Stage 1 magnitude-clips at 0 dBFS and adds
+ * the filtered clipping error back to the delayed signal through the first
+ * filter row.  Stage 2 runs a three-sample peak stretcher and overshoot
+ * controller on the stage-1 output, adds its filtered correction through the
+ * next filter row, and the result is shifted back.
  *
- * The correction filter comes from a generated table indexed by passband
- * width; the shift follows the passband center.  A width below the table
- * range disables the correction, a width above it uses the narrowest row, and
- * the filter/shift state is reset when the TX mode or the passband changes
- * and when a transmission ends.
+ * The correction filter rows come from a generated table indexed by passband
+ * width; the shift follows the passband center.  A width below the table range
+ * disables the correction, a width above it uses the narrowest row, and the
+ * filter, delay and oscillator state is reset when the TX mode or the passband
+ * changes, when enabled after being disabled, and at the end of transmission.
+ * The total processing delay is 129 samples and is not compensated.
  *
  * Only the SSB modulators feed this module; it runs at the 12 kHz modulator
  * rate inside the TX audio/ISR path.  Sdr_Cessb_Process is called from that
@@ -35,8 +33,8 @@
 
 void Sdr_Cessb_Init(uint32_t low_hz, uint32_t high_hz);
 
-/* Enable flag and maximum boost (clamped to 0..6 dB). Task context, applied
- * at the next block boundary. Sustained overdrive can reduce gain below unity. */
+/* Enable flag and level in dB (clamped to 0..6 dB).  Task context; applied at
+ * the next processed block boundary. */
 void Sdr_Cessb_SetParams(bool on, float level_db);
 
 /* Select the FIR row and band shift for the TX passband.  Task context; the

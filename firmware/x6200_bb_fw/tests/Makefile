@@ -25,7 +25,7 @@ BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_codec
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
 # CMSIS-Core. sdr_tx.c is included by the harness, not listed here.
 PYTHON   ?= python3
-TX_INCLUDES = -Istubs_sdr -I../App -I../App/SDR -I../Platform -I../Devices \
+TX_INCLUDES = -Istubs_comp -I../App -I../App/SDR -I../Platform -I../Devices \
               -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude
 TX_DEFS   = -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=BSP_LOG_WARN
 TX_SRCS   = tx_chain_harness.c \
@@ -62,29 +62,23 @@ test_pca9535: $(PCA9535_SRCS)
 test_cobs: $(COBS_SRCS)
 	$(CC) $(CFLAGS) -I../App $(INCLUDES) -o $@ $(COBS_SRCS)
 
-# -Wno-ignored-qualifiers: sdr_spectrum.h returns a const bool.
-tx_chain_harness: $(TX_DEPS)
-	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
-
-# The same chain with the CESSB correction left out, for the notched-noise
-# case.  Host test only: the firmware build never sets this switch.
-tx_chain_harness_nocorr: $(TX_DEPS)
-	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) -DSDR_CESSB_HOST_NO_CORRECTION \
-	    $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
-
-run-tx: tx_chain_harness tx_chain_harness_nocorr
-	$(PYTHON) test_tx_splatter.py ./tx_chain_harness ./tx_chain_harness_nocorr
+# stubs_codec: the HAL types and Core headers drv_codec.c names. It comes first
+# so its stm32h7xx_hal.h is the one the Platform headers pick up.
+test_codec: $(CODEC_SRCS) $(wildcard stubs_codec/*.h) ../Devices/drv_codec.h
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -DBSP_LOG_MAX_LEVEL=0 -DBSP_PROF_ENABLE=0 -Istubs_codec \
+	    $(INCLUDES) -o $@ $(CODEC_SRCS) -lm
 
 # stubs_comp: empty IRQ guards. -D__GNUC_PYTHON__ makes CMSIS's arm_math.h build on the host.
 test_compressor: $(COMP_SRCS)
 	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 -Istubs_comp -I../App -I../App/SDR \
 	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(COMP_SRCS) -lm
 
-# stubs_codec: the HAL types and Core headers drv_codec.c names. It comes first
-# so its stm32h7xx_hal.h is the one the Platform headers pick up.
-test_codec: $(CODEC_SRCS) $(wildcard stubs_codec/*.h) ../Devices/drv_codec.h
-	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -DBSP_LOG_MAX_LEVEL=0 -DBSP_PROF_ENABLE=0 -Istubs_codec \
-	    $(INCLUDES) -o $@ $(CODEC_SRCS) -lm
+# -Wno-ignored-qualifiers: sdr_spectrum.h returns a const bool.
+tx_chain_harness: $(TX_DEPS)
+	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
+
+run-tx: tx_chain_harness
+	$(PYTHON) test_tx_splatter.py ./tx_chain_harness
 
 run: $(BINS)
 	./test_nvram
@@ -95,4 +89,4 @@ run: $(BINS)
 	./test_codec
 
 clean:
-	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr
+	rm -f $(BINS) tx_chain_harness
