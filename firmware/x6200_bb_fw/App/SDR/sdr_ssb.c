@@ -27,6 +27,10 @@
 #define SDR_SSB_FILTER_HIGH_NUM_STAGES SDR_IIR_STAGES_5
 #define SDR_SSB_FILTER_LOW_NUM_STAGES SDR_IIR_STAGES_3
 
+/* Lowest RX low edge. 0 Hz must not reach update_hpf(): it has no high-pass
+ * design, and in s_hpf_freq 0 means "not designed yet". */
+#define SDR_SSB_FILTER_LOW_MIN_HZ 10u
+
 /* S-meter tap: short EMA on the per-block in-band power, peak-held between
  * meter reads. */
 #define SDR_SSB_LEVEL_EMA_MS   3u
@@ -173,6 +177,9 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
         uint32_t temp = low;
         low = high;
         high = temp;
+    }
+    if (low < SDR_SSB_FILTER_LOW_MIN_HZ) {
+        low = SDR_SSB_FILTER_LOW_MIN_HZ;
     }
     bool lpf_changed = s_state.filter_high != high;
     bool hpf_changed = s_state.filter_low != low;
