@@ -5,4 +5,5 @@ test_cobs
 test_codec
 test_compressor
 test_agc
+test_radio_state
 tx_chain_harness

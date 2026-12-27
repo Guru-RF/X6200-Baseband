@@ -402,10 +402,9 @@ void App_RadioState_Apply(void) {
         LOG_DEBUG("fftzoomcw %u", (unsigned)s_edit.fftzoomcw_eff);
     }
 
-    if (s_edit.agc_mode[s_edit.active_vfo] !=
-        old.agc_mode[s_edit.active_vfo]) {
-        /* agc_mode is a direct setter; the AGC takes rx_mode from SdrRxCfg, so
-         * a VFO switch alone never reconfigures it. */
+    /* agc_mode lives per VFO like att/pre, so switching VFO applies the mode of
+     * the new active VFO. The AGC takes rx_mode from SdrRxCfg. */
+    if (s_edit.agc_mode[s_edit.active_vfo] != old.agc_mode[old.active_vfo]) {
         Sdr_AGC_SetMode((SdrAgcMode)s_edit.agc_mode[s_edit.active_vfo]);
     }
 
