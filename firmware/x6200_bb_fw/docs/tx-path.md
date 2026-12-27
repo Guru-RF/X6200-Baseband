@@ -121,6 +121,15 @@ the TX mode or passband changes, when enabled after being disabled, and at the
 end of transmission. AM, NFM, CW and the tune and calibration carriers bypass
 it.
 
+A sustained-peak limiter sits in front of the first stage. The correction
+filters pass the clipping products that fall inside the passband, so a signal
+that keeps the stage clipping would fill the gaps in its own spectrum. The
+limiter follows the signal's peak across syllables and lowers the drive, below
+unity gain if needed, until a sustained peak stays at 0.95 of the clipping
+level. In the host model speech keeps its power, while loud continuous signals
+lose about 1 dB at the default level and up to 4 dB at +6 dB. This has not been
+run on a radio. `make -C tests run-tx` checks it with notched noise.
+
 The ALC remains downstream of CESSB and works on the envelope-linear IQ, so the
 resulting PEP gain for a given level is confirmed on hardware.
 
