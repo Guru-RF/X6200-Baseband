@@ -14,21 +14,15 @@
 #include "drv_codec.h"
 #include "sdr_common.h"
 
-#define APP_ALC_Q15_ONE ((int32_t)32768)
-
 /* External ALC layer, enabled by default. The compile switch is a stepping stone
  * to a future per-device "external amplifier present" setting. */
 #ifndef APP_ALC_EXT_ALC_ENABLE
 #define APP_ALC_EXT_ALC_ENABLE 1
 #endif
 
-#define APP_ALC_FAST_LIMIT_PERCENT 120u
-#define APP_ALC_FAST_HYST_PERCENT 105u
+#define APP_ALC_FAST_HYST_PERCENT 102u
 #define APP_ALC_FAST_HOLD_SCANS 16u
 #define APP_ALC_ATTACK_DIV 3
-
-#define APP_ALC_RELEASE_STEP ((int32_t)(32768u * 156u / 500000u))
-#define APP_ALC_SWR_RELEASE_STEP ((int32_t)(32768u * 156u / 2000000u))
 
 #define APP_ALC_SWR_REF_LIMIT_MW 1000u
 #define APP_ALC_SWR_RELEASE_HYST_MW 700u
@@ -103,6 +97,8 @@
  * setpoint, release in pauses. The deadband keeps modulated envelopes from
  * breathing around the setpoint. */
 #define APP_ALC_SCAN_DT_S ((float)DRV_ADC_MON_SCAN_PERIOD_US * 1.0e-6f)
+#define APP_ALC_RELEASE_STEP (APP_ALC_SCAN_DT_S / 0.5f)
+#define APP_ALC_SWR_RELEASE_STEP (APP_ALC_SCAN_DT_S / 2.0f)
 #define APP_ALC_G_LEVEL_HYST 0.03f
 /* The level limiter closes a loop through the 50 ms fwd_avg filter; a much
  * faster attack is underdamped and overshoots the setpoint. */
@@ -205,11 +201,11 @@ typedef struct {
     volatile float    g_cal;
     volatile float    g_level;
     volatile float    g_fast;
-    volatile int32_t  fast_clamp_q15;
-    volatile int32_t  swr_clamp_q15;
-    volatile int32_t  ext_alc_q15;
-    volatile int32_t  gain_rel_q15;
-    volatile uint32_t gain_q15;
+    volatile float    fast_clamp;
+    volatile float    swr_clamp;
+    volatile float    ext_alc;
+    volatile float    gain_rel;
+    volatile float    gain;
     volatile uint8_t  active_layer;
 } AlcLayers;
 
@@ -397,37 +393,17 @@ static volatile AppPttSource  s_tx_source;
 static volatile bool          s_tx_active;
 static volatile bool          s_tx_const_env;
 
-static uint32_t isqrt_u32(uint32_t x) {
-    uint32_t res = 0u;
-    uint32_t bit = 1u << 30;
-
-    while (bit > x) {
-        bit >>= 2;
-    }
-    while (bit != 0u) {
-        if (x >= res + bit) {
-            x -= res + bit;
-            res = (res >> 1) + bit;
-        } else {
-            res >>= 1;
-        }
-        bit >>= 2;
-    }
-    return res;
-}
-
 /* Move toward target with the fixed 1/3 attack rate. Only used above a limit,
  * where target is always below current: never increase the gain here. */
-static int32_t alc_attack(int32_t current, int32_t target) {
-    int32_t next;
+static float alc_attack(float current, float target) {
+    float next;
 
     if (target >= current) {
         return current;
     }
-    next = current - (current - target + APP_ALC_ATTACK_DIV - 1) /
-                         APP_ALC_ATTACK_DIV;
-    if (next < 0) {
-        next = 0;
+    next = current - (current - target) / (float)APP_ALC_ATTACK_DIV;
+    if (next < 0.0f) {
+        next = 0.0f;
     }
     return next;
 }
@@ -467,11 +443,10 @@ static void alc_indicator_read_locked(AlcIndState *st) {
     st->tune = s_tune.active;
     st->g_level = s_layers.g_level;
     st->g_fast = s_layers.g_fast;
-    st->fast_clamp =
-        (float)s_layers.fast_clamp_q15 / (float)APP_ALC_Q15_ONE;
-    st->swr_clamp = (float)s_layers.swr_clamp_q15 / (float)APP_ALC_Q15_ONE;
+    st->fast_clamp = s_layers.fast_clamp;
+    st->swr_clamp  = s_layers.swr_clamp;
 #if APP_ALC_EXT_ALC_ENABLE
-    st->ext_alc = (float)s_layers.ext_alc_q15 / (float)APP_ALC_Q15_ONE;
+    st->ext_alc = s_layers.ext_alc;
 #else
     st->ext_alc = 1.0f;
 #endif
@@ -701,7 +676,7 @@ static float alc_base_limiter(uint8_t *layer_out) {
         g     = s_layers.g_level;
         layer = APP_ALC_LAYER_LEVEL;
     }
-    layer_g = (float)s_layers.fast_clamp_q15 / (float)APP_ALC_Q15_ONE;
+    layer_g = s_layers.fast_clamp;
     if (layer_g < g) {
         g     = layer_g;
         layer = APP_ALC_LAYER_FAST_CLAMP;
@@ -710,7 +685,7 @@ static float alc_base_limiter(uint8_t *layer_out) {
      * network is the normal starting point and would otherwise strangle the tune
      * carrier. */
     if (!s_tune.active) {
-        layer_g = (float)s_layers.swr_clamp_q15 / (float)APP_ALC_Q15_ONE;
+        layer_g = s_layers.swr_clamp;
         if (layer_g < g) {
             g     = layer_g;
             layer = APP_ALC_LAYER_SWR_CLAMP;
@@ -721,7 +696,7 @@ static float alc_base_limiter(uint8_t *layer_out) {
      * the SWR clamp: the tune carrier must ignore it. */
 #if APP_ALC_EXT_ALC_ENABLE
     if (!s_tune.active) {
-        layer_g = (float)s_layers.ext_alc_q15 / (float)APP_ALC_Q15_ONE;
+        layer_g = s_layers.ext_alc;
         if (layer_g < g) {
             g     = layer_g;
             layer = APP_ALC_LAYER_EXT;
@@ -757,17 +732,17 @@ static void alc_reset_level_locked(void) {
 }
 
 static void alc_bypass_enter_locked(void) {
-    s_layers.gain_q15     = (uint32_t)APP_ALC_Q15_ONE;
-    s_layers.gain_rel_q15 = APP_ALC_Q15_ONE;
+    s_layers.gain     = 1.0f;
+    s_layers.gain_rel = 1.0f;
     alc_reset_tx_delay_locked();
 }
 
 static void alc_bypass_leave_locked(void) {
     alc_reset_level_locked();
     alc_reset_tx_stream_locked();
-    s_layers.fast_clamp_q15 = APP_ALC_Q15_ONE;
-    s_layers.swr_clamp_q15  = APP_ALC_Q15_ONE;
-    s_layers.ext_alc_q15    = APP_ALC_Q15_ONE;
+    s_layers.fast_clamp = 1.0f;
+    s_layers.swr_clamp  = 1.0f;
+    s_layers.ext_alc    = 1.0f;
 }
 
 static void tune_enter(AlcTuneOwner owner, float power_w) {
@@ -967,11 +942,11 @@ void App_Alc_Init(void) {
     s_layers.g_cal          = 1.0f;
     s_layers.g_level        = 1.0f;
     s_layers.g_fast         = 1.0f;
-    s_layers.fast_clamp_q15 = APP_ALC_Q15_ONE;
-    s_layers.swr_clamp_q15  = APP_ALC_Q15_ONE;
-    s_layers.ext_alc_q15    = APP_ALC_Q15_ONE;
-    s_layers.gain_rel_q15   = APP_ALC_Q15_ONE;
-    s_layers.gain_q15       = 0u;
+    s_layers.fast_clamp     = 1.0f;
+    s_layers.swr_clamp      = 1.0f;
+    s_layers.ext_alc        = 1.0f;
+    s_layers.gain_rel       = 1.0f;
+    s_layers.gain           = 0.0f;
     s_layers.active_layer   = APP_ALC_LAYER_NONE;
     s_tx_f.fast_attack_alpha =
         1.0f - expf(-1.0f / APP_ALC_G_FAST_ATTACK_SAMPLES);
@@ -1144,9 +1119,9 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
 #endif
 
     if (alc_bypass_active_locked()) {
-        s_layers.gain_q15       = (uint32_t)APP_ALC_Q15_ONE;
-        s_layers.gain_rel_q15   = APP_ALC_Q15_ONE;
-        s_layers.active_layer   = APP_ALC_LAYER_NONE;
+        s_layers.gain     = 1.0f;
+        s_layers.gain_rel = 1.0f;
+        s_layers.active_layer = APP_ALC_LAYER_NONE;
         return;
     }
 
@@ -1160,11 +1135,10 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
         ext_raw = APP_ALC_EXT_RAW_MIN;
     }
     ext_corr = 1.0f + 0.005f * (float)(APP_ALC_EXT_RAW_ZERO - ext_raw);
-    s_layers.ext_alc_q15 =
-        (int32_t)((float)APP_ALC_Q15_ONE / sqrtf(ext_corr) + 0.5f);
+    s_layers.ext_alc = 1.0f / sqrtf(ext_corr);
 #else
     (void)ext_alc_raw;
-    s_layers.ext_alc_q15 = APP_ALC_Q15_ONE;
+    s_layers.ext_alc = 1.0f;
 #endif
 
     s_measure.fwd_pep_w = fwd_pep_w;
@@ -1205,23 +1179,20 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
         if (s_counters.fast_hold != 0u) {
             s_counters.fast_hold--;
         } else {
-            uint32_t ratio_q16 =
-                (uint32_t)(((uint64_t)fast_limit_mw << 16) / fwd_peak_mw);
-            int32_t corr   = (int32_t)isqrt_u32(ratio_q16) << 7;
-            int32_t target =
-                (int32_t)(((int64_t)s_layers.gain_rel_q15 * corr) >> 15);
+            float corr   = sqrtf((float)fast_limit_mw / (float)fwd_peak_mw);
+            float target = s_layers.gain_rel * corr;
 
-            s_layers.fast_clamp_q15 = alc_attack(s_layers.fast_clamp_q15, target);
-            s_counters.fast_hold    = APP_ALC_FAST_HOLD_SCANS;
+            s_layers.fast_clamp  = alc_attack(s_layers.fast_clamp, target);
+            s_counters.fast_hold = APP_ALC_FAST_HOLD_SCANS;
             s_counters.fast_attacks++;
         }
     } else if (s_counters.fast_hold != 0u) {
         s_counters.fast_hold--;
     } else if (fwd_peak_mw <
                (s_setpoint.limit_mw * APP_ALC_FAST_HYST_PERCENT) / 100u) {
-        s_layers.fast_clamp_q15 += APP_ALC_RELEASE_STEP;
-        if (s_layers.fast_clamp_q15 > APP_ALC_Q15_ONE) {
-            s_layers.fast_clamp_q15 = APP_ALC_Q15_ONE;
+        s_layers.fast_clamp += APP_ALC_RELEASE_STEP;
+        if (s_layers.fast_clamp > 1.0f) {
+            s_layers.fast_clamp = 1.0f;
         }
     }
 
@@ -1237,15 +1208,11 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
         if (s_counters.swr_attack_cooldown != 0u) {
             s_counters.swr_attack_cooldown--;
         } else {
-            uint32_t ratio_q16 = (uint32_t)(((uint64_t)APP_ALC_SWR_REF_LIMIT_MW
-                                             << 16) /
-                                            ref_fast_mw);
-            int32_t corr   = (int32_t)isqrt_u32(ratio_q16) << 7;
-            int32_t target =
-                (int32_t)(((int64_t)s_layers.gain_rel_q15 * corr) >> 15);
+            float corr = sqrtf((float)APP_ALC_SWR_REF_LIMIT_MW /
+                               (float)ref_fast_mw);
+            float target = s_layers.gain_rel * corr;
 
-            s_layers.swr_clamp_q15        = alc_attack(s_layers.swr_clamp_q15,
-                                                       target);
+            s_layers.swr_clamp = alc_attack(s_layers.swr_clamp, target);
             s_counters.swr_attack_cooldown = APP_ALC_SWR_ATTACK_COOLDOWN_SCANS;
             s_counters.swr_attacks++;
         }
@@ -1253,9 +1220,9 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
         s_counters.swr_hold--;
     } else if (ref_fast_mw < APP_ALC_SWR_RELEASE_HYST_MW &&
                s_measure.iq_pow_avg > APP_ALC_SWR_RELEASE_POW_MIN) {
-        s_layers.swr_clamp_q15 += APP_ALC_SWR_RELEASE_STEP;
-        if (s_layers.swr_clamp_q15 > APP_ALC_Q15_ONE) {
-            s_layers.swr_clamp_q15 = APP_ALC_Q15_ONE;
+        s_layers.swr_clamp += APP_ALC_SWR_RELEASE_STEP;
+        if (s_layers.swr_clamp > 1.0f) {
+            s_layers.swr_clamp = 1.0f;
         }
     }
 
@@ -1318,8 +1285,8 @@ void App_Alc_NotifyTxStart(void) {
     irq = Bsp_Irq_Save();
     s_tx_active = true;
     if (alc_bypass_active_locked()) {
-        s_layers.gain_q15     = (uint32_t)APP_ALC_Q15_ONE;
-        s_layers.gain_rel_q15 = APP_ALC_Q15_ONE;
+        s_layers.gain     = 1.0f;
+        s_layers.gain_rel = 1.0f;
         Bsp_Irq_Restore(irq);
         return;
     }
@@ -1355,8 +1322,8 @@ void App_Alc_NotifyTxStart(void) {
     s_counters.fast_hold           = 0u;
     s_counters.swr_hold            = 0u;
     s_counters.swr_attack_cooldown = 0u;
-    s_layers.gain_q15              = 0u;
-    s_layers.gain_rel_q15          = 0;
+    s_layers.gain                  = 0.0f;
+    s_layers.gain_rel              = 0.0f;
     Bsp_Irq_Restore(irq);
 }
 
@@ -1417,7 +1384,7 @@ void App_Alc_SetSwrScanActive(bool active) {
 void App_Alc_ResetSwrClamp(void) {
     uint32_t irq = Bsp_Irq_Save();
 
-    s_layers.swr_clamp_q15         = APP_ALC_Q15_ONE;
+    s_layers.swr_clamp             = 1.0f;
     s_counters.swr_hold            = 0u;
     s_counters.swr_attack_cooldown = 0u;
     Bsp_Irq_Restore(irq);
@@ -1487,8 +1454,8 @@ void App_Alc_NotifyFrequency(uint32_t freq_hz) {
     s_counters.fast_hold           = 0u;
     s_counters.swr_hold            = 0u;
     s_counters.swr_attack_cooldown = 0u;
-    s_layers.gain_rel_q15          = APP_ALC_Q15_ONE;
-    s_layers.gain_q15              = (uint32_t)APP_ALC_Q15_ONE;
+    s_layers.gain_rel              = 1.0f;
+    s_layers.gain                  = 1.0f;
     alc_reset_level_locked();
     alc_reset_tx_stream_locked();
     alc_k_window_reset();
@@ -1820,15 +1787,14 @@ void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) {
     {
         float rel_avg = out_rel_sum / count_f;
         float tot_avg = out_gain_sum / count_f;
-        int32_t rel_q15 = (int32_t)(rel_avg * (float)APP_ALC_Q15_ONE + 0.5f);
 
-        if (rel_q15 < 0) {
-            rel_q15 = 0;
-        } else if (rel_q15 > APP_ALC_Q15_ONE) {
-            rel_q15 = APP_ALC_Q15_ONE;
+        if (rel_avg < 0.0f) {
+            rel_avg = 0.0f;
+        } else if (rel_avg > 1.0f) {
+            rel_avg = 1.0f;
         }
-        s_layers.gain_rel_q15 = rel_q15;
-        s_layers.gain_q15 = (uint32_t)(tot_avg * (float)APP_ALC_Q15_ONE + 0.5f);
+        s_layers.gain_rel = rel_avg;
+        s_layers.gain     = tot_avg;
     }
 }
 
@@ -1861,9 +1827,9 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
     out->g_cal          = s_layers.g_cal;
     out->g_level        = s_layers.g_level;
     out->g_fast         = s_layers.g_fast;
-    out->fast_clamp_q15 = s_layers.fast_clamp_q15;
-    out->swr_clamp_q15  = s_layers.swr_clamp_q15;
-    out->gain_q15       = (int32_t)s_layers.gain_q15;
+    out->fast_clamp     = s_layers.fast_clamp;
+    out->swr_clamp      = s_layers.swr_clamp;
+    out->gain           = s_layers.gain;
     out->iq_pow_pk      = s_measure.iq_pow_pk;
     out->iq_pow_avg     = s_measure.iq_pow_avg;
     out->gain_avg       = s_measure.gain_avg;
