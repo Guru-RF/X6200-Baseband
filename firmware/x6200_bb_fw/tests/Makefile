@@ -17,8 +17,9 @@ HM_KEY_SRCS  = test_hm_key.c ../Devices/drv_hm_key_decode.c
 PCA9535_SRCS = test_pca9535.c ../Devices/drv_pca9535.c
 COBS_SRCS    = test_cobs.c ../App/app_cobs.c
 COMP_SRCS    = test_compressor.c ../App/SDR/sdr_compressor.c
+CODEC_SRCS   = test_codec.c ../Devices/drv_codec.c
 CMSIS        = ../Middlewares/Third_Party/ARM_CMSIS
-BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor
+BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_codec
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
@@ -79,12 +80,19 @@ test_compressor: $(COMP_SRCS)
 	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 -Istubs_comp -I../App -I../App/SDR \
 	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(COMP_SRCS) -lm
 
+# stubs_codec: the HAL types and Core headers drv_codec.c names. It comes first
+# so its stm32h7xx_hal.h is the one the Platform headers pick up.
+test_codec: $(CODEC_SRCS) $(wildcard stubs_codec/*.h) ../Devices/drv_codec.h
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -DBSP_LOG_MAX_LEVEL=0 -DBSP_PROF_ENABLE=0 -Istubs_codec \
+	    $(INCLUDES) -o $@ $(CODEC_SRCS) -lm
+
 run: $(BINS)
 	./test_nvram
 	./test_hm_key
 	./test_pca9535
 	./test_cobs
 	./test_compressor
+	./test_codec
 
 clean:
 	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr
