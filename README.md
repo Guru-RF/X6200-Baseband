@@ -23,6 +23,7 @@ This repository is not affiliated with Xiegu. Flashing base firmware is at your 
 | CESSB: two-stage overshoot control, lower ALC limits (Georgy's, ahead of his merge) | With speech, CESSB's overshoot made the ALC peak limiter splatter. Host test, speech at full drive: adjacent channel −40.4/−42.0 → −83.7/−59.1 dBc. Not measured on a radio yet. Replaces our two clip passes from [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9) | [#13](https://github.com/gdyuldin/x6200_bb_fw/pull/13), open |
 | hostlink_ext: received words start at "not sent" | Writing only the CESSB word applied zeros to the TX filter, CW peak and the other words | [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9) |
 | Compressor: RMS sum rebuilt once a window | Float round-off stayed in the sum: silence read −58 dB after 30 s of loud audio, −51 dB after 2 min | [#10](https://github.com/gdyuldin/x6200_bb_fw/pull/10) |
+| AGC off: fixed gain 80 dB, was 70 | At OpenX6X00's default RF gain an idle band was 24 dB quieter than with the AGC on. Now 14 dB, as on Xiegu's firmware. Host test; not tried on a radio yet | not offered yet |
 | CI workflow, test ignores | Build and host tests on every push and pull request | [#11](https://github.com/gdyuldin/x6200_bb_fw/pull/11) |
 
 Each change has a host test in `firmware/x6200_bb_fw/tests/`. The CESSB change comes with a TX-chain harness

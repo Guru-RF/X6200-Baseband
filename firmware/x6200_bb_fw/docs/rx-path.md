@@ -85,7 +85,9 @@ voice/CW signals:
 - **Spectral noise reduction** — reduces steady background noise on the audio.
   Off by default; the threshold comes from the host.
 - **AGC** — automatic gain control that holds the audio level steady for the
-  voice and CW modes.
+  voice and CW modes. Off, it applies a fixed 80 dB, and RF gain and volume set
+  the level: an idle band is about 14 dB quieter than with the AGC on, and
+  strong signals can clip the host line until RF gain is turned down.
 - **Squelch** — mutes the audio when no signal is present, with hysteresis and a
   smooth gain ramp so mute/unmute does not click.
 
