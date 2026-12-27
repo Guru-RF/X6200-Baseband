@@ -11,7 +11,7 @@ This repository is not affiliated with Xiegu. Flashing base firmware is at your 
 
 | Path | What it is |
 |---|---|
-| `firmware/x6200_bb_fw/` | Georgy's firmware at commit `9c36bb4` (after v1.2.4), with its full history (a git subtree), plus our fixes below |
+| `firmware/x6200_bb_fw/` | Georgy's firmware at commit `9c36bb4` (after v1.2.4), with its full history (a git subtree), plus the changes below |
 | `tools/make_xgf.py` | Packages a build as an `.xgf` for Xiegu's bootloader; the key comes from a file and is not in this repo |
 | branch `gdyuldin/v1.2.4` | The same firmware as a plain tree (the upstream layout), for pull requests to Georgy |
 | tag `research-port-final` | Our earlier X6100-derived DSP research port, vendor-release tools and evidence, before this repo was refocused on Georgy's firmware |
@@ -20,16 +20,20 @@ This repository is not affiliated with Xiegu. Flashing base firmware is at your 
 
 | Change | Why | Upstream |
 |---|---|---|
-| CESSB: two-stage overshoot control, lower ALC limits (Georgy's, ahead of his merge) | With speech, CESSB's overshoot made the ALC peak limiter splatter. Host test, speech at full drive: adjacent channel −40.4/−42.0 → −83.7/−59.1 dBc. Not measured on a radio yet. Replaces our two clip passes from [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9) | [#13](https://github.com/gdyuldin/x6200_bb_fw/pull/13), open |
-| hostlink_ext: received words start at "not sent" | Writing only the CESSB word applied zeros to the TX filter, CW peak and the other words | [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9) |
+| CESSB: two-stage overshoot control, lower ALC limits (Georgy's) | With speech, CESSB's overshoot made the ALC peak limiter splatter. Host test, speech at full drive: adjacent channel −40.4/−42.0 → −83.7/−59.1 dBc. Not measured on a radio yet. Replaces our two clip passes from [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9) | [#13](https://github.com/gdyuldin/x6200_bb_fw/pull/13) |
+| CESSB: sustained-peak limiter in front of Georgy's two stages | Loud continuous signals kept the clipper working, which filled the gaps in their own spectrum. Host test, noise with a notch at line-in level: −26.0 dB left in the notch at the default level, −19.0 dB at +2 dB and −12.3 dB at +6 dB, now −31.1 dB at all three. Speech power is unchanged; loud continuous signals lose about 1 dB at the default level and up to 4 dB at +6 dB. Not run on a radio yet | not offered yet |
+| Microphone: two-band compressor/expander (Georgy's, ahead of his merge) | Compresses the low and high voice bands separately, and its noise gate follows the room noise. In the host model it keeps loud speech out of the adjacent channels, but averages 6 to 7 dB less power than the old compressor. Not tried on our radio yet | [#14](https://github.com/gdyuldin/x6200_bb_fw/pull/14), open |
+| Microphone: phase rotator before the compressor (Georgy's, ahead of his merge) | Evens out the positive and negative voice peaks. Always on for the microphone and the `TXIN` stream; the line inputs bypass it. Not tried on our radio yet | [#16](https://github.com/gdyuldin/x6200_bb_fw/pull/16), open |
+| hostlink_ext: received words start at "not sent" | Writing only the CESSB word applied zeros to the TX filter, CW peak and the other words | [#9](https://github.com/gdyuldin/x6200_bb_fw/pull/9), test from [#17](https://github.com/gdyuldin/x6200_bb_fw/pull/17) |
 | Compressor: RMS sum rebuilt once a window | Float round-off stayed in the sum: silence read −58 dB after 30 s of loud audio, −51 dB after 2 min | [#10](https://github.com/gdyuldin/x6200_bb_fw/pull/10) |
 | AGC off: fixed gain 80 dB, was 70 | At OpenX6X00's default RF gain an idle band was 24 dB quieter than with the AGC on. Now 14 dB, as on Xiegu's firmware. Host test; not tried on a radio yet | not offered yet |
 | A/B switch applies the new VFO's AGC mode | The AGC stayed in the mode of the VFO you left. Host test; not tried on a radio yet | not offered yet |
 | CI workflow, test ignores | Build and host tests on every push and pull request | [#11](https://github.com/gdyuldin/x6200_bb_fw/pull/11) |
 
-Each change has a host test in `firmware/x6200_bb_fw/tests/`. The CESSB change comes with a TX-chain harness
-(`make -C tests run-tx`), built from the real TX sources, which checks that CESSB's output stays under the ALC ceiling
-and out of the adjacent channels.
+Each change has a host test in `firmware/x6200_bb_fw/tests/`, except the phase rotator. The CESSB changes come with a
+TX-chain harness (`make -C tests run-tx`), built from the real TX sources, which checks that CESSB's output stays under
+the ALC ceiling and out of the adjacent channels, and that loud noise does not fill a notch in its own spectrum. It
+drives the line input, not the microphone path.
 
 ## Releases
 
@@ -47,8 +51,9 @@ OpenX6X00's base updater recognises our releases by these sums (from the OpenX6X
 
 ## Bench results (X6200, dummy load, Red Pitaya on a coupler)
 
-Measured with the fixes released as `v1.2.4-rfg0`, where CESSB was our two clip passes. The two-stage CESSB and the
-lower ALC limits now in the tree have not been measured on a radio.
+Measured with the fixes released as `v1.2.4-rfg0`, where CESSB was our two clip passes. The two-stage CESSB, our limiter
+in front of it, the lower ALC limits, the two-band compressor and the phase rotator now in the tree have not been
+measured on our radio.
 
 - The firmware with these fixes flashes and runs: the base comes back in 4 s and keeps its PA-bias calibration.
 - CESSB adjacent channel, speech-like at full drive: −46.3/−47.1 dBc, the capture floor (v1.2.4: −38.7/−41.6).
@@ -72,7 +77,7 @@ Requirements: CMake 3.22+, Ninja, `arm-none-eabi-gcc` with newlib. Built here wi
 cd firmware/x6200_bb_fw
 cmake --preset Release && cmake --build build/Release   # build/Release/x6200_bb_fw.bin
 make -C tests run                                       # host tests
-make -C tests run-tx PYTHON="python3"                   # TX-chain splatter harness (needs numpy)
+make -C tests run-tx PYTHON="python3"                   # TX-chain splatter and notch tests (needs numpy)
 ```
 
 ## Package and install

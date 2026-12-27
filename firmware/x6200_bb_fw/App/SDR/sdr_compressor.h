@@ -13,8 +13,6 @@ typedef struct {
 
 void Sdr_Compressor_Init(void);
 void Sdr_Compressor_SetRatio(uint8_t ratio);
-void Sdr_Compressor_SetThreshold(float db);
-void Sdr_Compressor_ResetThreshold(void);
 void Sdr_Compressor_Process(float *audio, uint32_t size);
 
 void Sdr_Compressor_Enable(bool on);

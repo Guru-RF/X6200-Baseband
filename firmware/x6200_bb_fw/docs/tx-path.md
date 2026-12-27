@@ -14,7 +14,8 @@ flowchart LR
     USB["USB line-in<br/>audio codec"] --> SELECT
     HOST["Host line-in<br/>audio codec"] --> SELECT
     SELECT --> VOICE{"Microphone input?"}
-    VOICE -->|yes| COMP["Compressor + voice clipper"]
+    VOICE -->|yes| ROT["Phase rotator"]
+    ROT --> COMP["Compressor + voice clipper"]
     VOICE -->|no| AF["TX audio filter<br/>+ resampling"]
     COMP --> AF
     AF --> MOD["Modulator<br/>per mode"]
@@ -87,14 +88,20 @@ input. Host line-in, USB line-in, digital modes and CW/CWR are left untouched.
 The profile is off or flat by default; the host supplies the per-band gains and
 the enable flag.
 
-## Microphone audio compression
+## Microphone phase rotation and compression
 
-The microphone input passes through a voice compressor and a voice soft clipper
-before modulation. The compressor raises the average loudness of voice for a
-given peak level. Its threshold can be adjusted, and it can be enabled or
-disabled, from the calibration console (see [calibration.md](calibration.md)).
-Host and USB line-in audio bypass the compressor and the voice clipper. The
-AM/SAM path still applies its own asymmetric modulator clipper.
+The microphone input first passes through a fixed all-pass phase rotator, then
+a two-band voice compressor/expander and a voice soft clipper before
+modulation. The rotator shifts the phase across the voice band so the waveform
+peaks become more symmetric around DC before compression. The compressor
+splits the signal at a fixed crossover, raises the average loudness of voice
+for a given peak level, and expands quiet passages so background noise is
+gated. Each band has its own level detector, gain smoothing and threshold, and
+the expander threshold follows the measured background noise floor so the gate
+adapts to the room without a manual adjustment. The host can enable or disable
+the compressor and select the compression ratio. Host and USB line-in audio
+bypass the rotator, the compressor and the voice clipper. The AM/SAM path still
+applies its own asymmetric modulator clipper.
 
 ## Controlled-envelope SSB (CESSB)
 
@@ -113,6 +120,15 @@ passband edge. The stage is enabled by default at 0 dB; its state resets when
 the TX mode or passband changes, when enabled after being disabled, and at the
 end of transmission. AM, NFM, CW and the tune and calibration carriers bypass
 it.
+
+A sustained-peak limiter sits in front of the first stage. The correction
+filters pass the clipping products that fall inside the passband, so a signal
+that keeps the stage clipping would fill the gaps in its own spectrum. The
+limiter follows the signal's peak across syllables and lowers the drive, below
+unity gain if needed, until a sustained peak stays at 0.95 of the clipping
+level. In the host model speech keeps its power, while loud continuous signals
+lose about 1 dB at the default level and up to 4 dB at +6 dB. This has not been
+run on a radio. `make -C tests run-tx` checks it with notched noise.
 
 The ALC remains downstream of CESSB and works on the envelope-linear IQ, so the
 resulting PEP gain for a given level is confirmed on hardware.

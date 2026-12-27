@@ -45,7 +45,6 @@ if(APP_CONSOLE_ENABLE)
         app_prof.c
         app_cal_bias.c
         app_cal_alc.c
-        app_cal_comp.c
         app_cal_tandem.c
     )
     if(APP_IMD_ENABLE)

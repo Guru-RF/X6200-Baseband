@@ -1,9 +1,9 @@
 # Calibration modes
 
 The firmware provides a serial console with a few factory/service calibration
-modes. They are used to trim the PA bias, the transmit level and the microphone
-audio compressor, typically while watching an external instrument (for example
-an ammeter for the bias currents).
+modes. They are used to trim the PA bias and the transmit level or to verify the
+forward power detector, typically while watching an external instrument (for
+example an ammeter for the bias currents).
 
 The console is part of the Debug build only. Release firmware does not start
 reception on the debug serial port, so stray bytes cannot switch the device into
@@ -36,7 +36,6 @@ silences its periodic output.
 | `q` or `Esc` | Leave the current mode |
 | `o` | Enter the PA bias mode |
 | `a` | Enter the ALC (transmit level) mode |
-| `c` | Enter the microphone audio compressor mode |
 | `m` | Enter the tandem-match ADC calibration mode |
 | `u` | Enter the CPU usage mode |
 
@@ -81,20 +80,6 @@ the frequency response of the tandem-match detector in the voltage domain so the
 displayed power matches the true power. The correction is referenced to the 40 m detector
 response (40 m is zero): a band that reads slightly high carries a small
 negative correction, and the high bands carry a positive one.
-
-## Microphone audio compressor mode (`c`)
-
-| Key | Action |
-|---|---|
-| `+` / `-` | Change the compressor threshold by 1 dB |
-| `e` | Enable or disable the compressor |
-| `0` | Restore the default threshold |
-| `p` | Print the current status |
-| `q` | Leave the mode |
-
-While transmitting, the mode prints the input and output RMS levels, the applied
-gain and the threshold once per second. The compressor and voice clipper apply
-only to the microphone input; host and USB audio bypass them.
 
 ## Tandem-match ADC calibration mode (`m`)
 

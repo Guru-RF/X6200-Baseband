@@ -4,6 +4,8 @@ test_pca9535
 test_cobs
 test_codec
 test_compressor
+test_hostlink_ext
 test_agc
 test_radio_state
 tx_chain_harness
+tx_chain_harness_nocorr
