@@ -51,10 +51,9 @@
 
 #define Q31_SCALE (2147483648.0f)
 
-/* Fixed codec PGA for the host line-in (IN3_R) when TX is keyed by the host
- * `mtx` flag. It is independent of the host gain setting used by the voice_rec
- * loop; tune on hardware. */
-#define APP_RADIO_TX_HOST_IN_GAIN 0x00u
+/* Fixed codec PGA for the host line-in (IN3_R), shared by host-keyed TX and
+ * voice_rec; tune on hardware. */
+#define APP_RADIO_HOST_IN_GAIN 0x10u
 
 
 
@@ -1006,7 +1005,10 @@ static void audio_apply_mic(void) {
 
 static void audio_apply_usb(void) {
     App_MicPre_SetEnabled(false);
-    audio_apply_input_gain(DRV_CODEC_IN_L_USB, App_RadioState_GetLing());
+    /* Add x * 0.5 dB for USB input */
+    uint16_t gain = App_RadioState_GetLing() + 32;
+    gain = gain > DRV_CODEC_MICPGA_GAIN_MAX ? DRV_CODEC_MICPGA_GAIN_MAX : gain;
+    audio_apply_input_gain(DRV_CODEC_IN_L_USB, (uint8_t)gain);
 }
 
 static int8_t usb_lor_gain(uint8_t loutg) {
@@ -1082,7 +1084,7 @@ static void audio_apply_input_r(DrvCodecInputR input, uint8_t gain) {
 /* Voice recording: microphone to the host output (HPL), host line-in to HPR. */
 static void audio_apply_voice_rec(void) {
     audio_apply_mic();
-    audio_apply_input_r(DRV_CODEC_IN_R_HOST, App_RadioState_GetLing());
+    audio_apply_input_r(DRV_CODEC_IN_R_HOST, APP_RADIO_HOST_IN_GAIN);
 }
 
 /* Normal RX: host (HPL) takes the left DAC; HPR and USB (LOR) share the right. */
@@ -1107,7 +1109,7 @@ static void audio_apply_tx_input(void) {
         break;
     case APP_RADIO_TX_IN_HOST:
         audio_apply_input_gain(DRV_CODEC_IN_L_NONE, 0u);
-        audio_apply_input_r(DRV_CODEC_IN_R_HOST, APP_RADIO_TX_HOST_IN_GAIN);
+        audio_apply_input_r(DRV_CODEC_IN_R_HOST, APP_RADIO_HOST_IN_GAIN);
         App_MicPre_SetEnabled(false);
         break;
     case APP_RADIO_TX_IN_NONE:
