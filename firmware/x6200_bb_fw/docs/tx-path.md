@@ -98,10 +98,15 @@ splits the signal at a fixed crossover, raises the average loudness of voice
 for a given peak level, and expands quiet passages so background noise is
 gated. Each band has its own level detector, gain smoothing and threshold, and
 the expander threshold follows the measured background noise floor so the gate
-adapts to the room without a manual adjustment. The host can enable or disable
-the compressor and select the compression ratio. Host and USB line-in audio
-bypass the rotator, the compressor and the voice clipper. The AM/SAM path still
-applies its own asymmetric modulator clipper.
+adapts to the room without a manual adjustment. A steady tone looks like noise
+too, so the threshold may rise at most 6 dB above its default, which keeps a
+tone at -20 dBFS or louder within 6 dB of its level; it may fall at most 30 dB
+below. During digital silence, such as a pause in the host's `TXIN` stream, it
+returns to the default. The host can enable or disable the compressor and select
+the compression ratio. Host and USB line-in audio bypass the rotator, the
+compressor and the voice clipper; `TXIN` passes through them in every mode, `-D`
+modes included. The AM/SAM path still applies its own asymmetric modulator
+clipper.
 
 ## Controlled-envelope SSB (CESSB)
 
