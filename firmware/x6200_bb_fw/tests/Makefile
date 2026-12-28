@@ -26,8 +26,9 @@ AGC_SRCS     = test_agc.c ../App/SDR/sdr_agc.c \
                $(CMSIS)/Source/SupportFunctions/arm_copy_f32.c \
                $(CMSIS)/Source/BasicMathFunctions/arm_scale_f32.c
 STATE_SRCS   = test_radio_state.c ../App/app_radio_state.c
+PTT_SRCS     = test_ptt.c ../App/app_ptt.c ../App/app_radio.c
 BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_hostlink_ext \
-       test_codec test_agc test_radio_state
+       test_codec test_agc test_radio_state test_ptt
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
@@ -96,6 +97,12 @@ test_radio_state: $(STATE_SRCS)
 	    -Istubs_comp -I../App -I../App/SDR $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude \
 	    -o $@ $(STATE_SRCS) -lm
 
+# stubs_ptt: the HAL types and the interrupt mask registers, under the real bsp_irq.h.
+test_ptt: $(PTT_SRCS) stubs_ptt/stm32h7xx_hal.h
+	$(CC) $(CFLAGS) -Wno-ignored-qualifiers -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 \
+	    -DBSP_PROF_ENABLE=0 -Istubs_ptt -I../App -I../App/SDR -I../Core/Inc $(INCLUDES) \
+	    -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(PTT_SRCS) -lm
+
 tx_chain_harness: $(TX_DEPS)
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
 
@@ -119,6 +126,7 @@ run: $(BINS)
 	./test_codec
 	./test_agc
 	./test_radio_state
+	./test_ptt
 
 clean:
 	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr
