@@ -207,7 +207,9 @@ static void app_ptt_evaluate(void) {
         return;
     }
 
-    if (mode == APP_RADIO_MODE_TX && App_Radio_TxExitPending()) {
+    /* A PTT that comes back cancels a normal exit. A forced RX is final: the PA
+     * is off already, and the latch holds until every source is released. */
+    if (mode == APP_RADIO_MODE_TX && App_Radio_TxExitPending() && !st.blocked) {
         App_Radio_CancelTxExit();
     }
 
