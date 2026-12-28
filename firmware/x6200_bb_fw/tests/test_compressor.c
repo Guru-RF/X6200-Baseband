@@ -1,8 +1,10 @@
 /* Host test for App/SDR/sdr_compressor.c: the RMS detector must come back to
  * silence after a long loud passage, the noise tracker must follow a stationary
  * noise floor, and the static curve must cross unity at the reported threshold
- * and follow the selected compression ratio. Built against the real source;
- * only the IRQ guards, the log and the event subscription are stand-ins. */
+ * and follow the selected compression ratio. Digital silence must not raise the
+ * gain of what follows it, and a steady tone must not fade. Built against the
+ * real source; only the IRQ guards, the log and the event subscription are
+ * stand-ins. */
 #include <math.h>
 #include <stdio.h>
 #include "app_event.h"
@@ -12,7 +14,8 @@
 #define TEST_FS    48000u
 #define TEST_BLOCK 64u
 
-int App_Event_SubscribeRxTx(AppEventRxTxFn cb, void *user) { (void)cb; (void)user; return 0; }
+static AppEventRxTxFn rx_tx_cb;
+int App_Event_SubscribeRxTx(AppEventRxTxFn cb, void *user) { rx_tx_cb = cb; (void)user; return 0; }
 int Bsp_Log_Print(BspLogLevel level, const char *tag, const char *fmt, ...)
 { (void)level; (void)tag; (void)fmt; return 0; }
 
@@ -177,6 +180,169 @@ static void test_compression_ratio(void)
           "ratio 2: applied step %.2f dB, expected 5.00", (double)diff);
 }
 
+typedef enum { ZEROS, INT16_LSB, HISS, TONE } TestSignal;
+
+static unsigned play_seed;
+static unsigned long play_n;
+
+static void start(void)
+{
+    play_seed = 7u;
+    play_n    = 0u;
+    Sdr_Compressor_Init();
+    Sdr_Compressor_Enable(true);
+}
+
+/* End the transmission and key the next one. */
+static void rekey(void)
+{
+    AppEventRxTxEvent evt = { .mode = APP_RADIO_MODE_RX };
+
+    rx_tx_cb(&evt, NULL);
+    evt.mode = APP_RADIO_MODE_TX;
+    rx_tx_cb(&evt, NULL);
+}
+
+/* Plays `secs` of a signal and returns the RMS level of the output in dB; its
+ * peak goes to `peak` unless that is NULL. `level_db` is the RMS level of HISS
+ * and the peak level of TONE. INT16_LSB is a TXIN stream that carries nothing
+ * but -1, 0 and +1. */
+static float play(TestSignal sig, float level_db, double hz, double secs,
+                  float *peak)
+{
+    float  buf[TEST_BLOCK];
+    float  amp    = powf(10.0f, level_db / 20.0f);
+    long   blocks = (long)(secs * (double)TEST_FS / (double)TEST_BLOCK);
+    double sum    = 0.0;
+    float  top    = 0.0f;
+
+    for (long b = 0; b < blocks; b++) {
+        fill_noise(buf, &play_seed, sig == HISS ? sqrtf(12.0f) * amp : 3.0f);
+        for (uint32_t k = 0u; k < TEST_BLOCK; k++, play_n++) {
+            if (sig == ZEROS) {
+                buf[k] = 0.0f;
+            } else if (sig == INT16_LSB) {
+                buf[k] = roundf(buf[k]) / 32768.0f;
+            } else if (sig == TONE) {
+                buf[k] = amp * (float)sin(2.0 * M_PI * hz * (double)play_n /
+                                          (double)TEST_FS);
+            }
+        }
+        Sdr_Compressor_Process(buf, TEST_BLOCK);
+        for (uint32_t k = 0u; k < TEST_BLOCK; k++) {
+            sum += (double)buf[k] * (double)buf[k];
+            top  = fmaxf(top, fabsf(buf[k]));
+        }
+    }
+    if (peak != NULL) {
+        *peak = top;
+    }
+    return 10.0f * log10f((float)(sum / ((double)blocks * TEST_BLOCK)) + 1.0e-30f);
+}
+
+/* TXIN carries digital silence when the host pauses or the stream runs short.
+ * 10 s of it must not turn up what follows, in the same transmission or in the
+ * next one: neither a quiet hiss, nor a loud start at key-down, which the TX
+ * monitor would play at full scale. */
+static void test_silence_keeps_gain(void)
+{
+    static const struct { TestSignal sig; const char *name; } gap[] = {
+        { ZEROS, "zeros" }, { INT16_LSB, "+-1 LSB" },
+    };
+    float ref, ref_peak, db, peak;
+
+    start();
+    play(HISS, -60.0f, 0.0, 1.0, NULL);
+    ref = play(HISS, -60.0f, 0.0, 1.0, NULL);
+    start();
+    play(TONE, -3.0f, 1000.0, 0.1, &ref_peak);
+
+    for (unsigned g = 0u; g < sizeof(gap) / sizeof(gap[0]); g++) {
+        for (unsigned next = 0u; next <= 1u; next++) {
+            start();
+            play(gap[g].sig, 0.0f, 0.0, 10.0, NULL);
+            if (next != 0u) {
+                rekey();
+            }
+            play(HISS, -60.0f, 0.0, 1.0, NULL);
+            db = play(HISS, -60.0f, 0.0, 1.0, NULL);
+            CHECK(db < ref + 3.0f, "10 s of %s: hiss %s is %.1f dB louder",
+                  gap[g].name, next != 0u ? "in the next transmission" : "after it",
+                  (double)(db - ref));
+        }
+        start();
+        play(gap[g].sig, 0.0f, 0.0, 10.0, NULL);
+        rekey();
+        play(TONE, -3.0f, 1000.0, 0.1, &peak);
+        CHECK(peak < 1.5f * ref_peak,
+              "10 s of %s: next key-down peaks at %.1f x full scale, %.1f without",
+              gap[g].name, (double)peak, (double)ref_peak);
+    }
+}
+
+/* A steady tone reads as noise. The threshold must not climb past it, in one
+ * long transmission or added up over FT8 slots. */
+static void test_steady_tone_holds(void)
+{
+    static const double hz[] = { 750.0, 1000.0, 1500.0 };
+
+    for (unsigned i = 0u; i < sizeof(hz) / sizeof(hz[0]); i++) {
+        for (unsigned slots = 0u; slots <= 1u; slots++) {
+            float first;
+            float last = 0.0f;
+
+            start();
+            play(TONE, -20.0f, hz[i], 1.0, NULL);
+            first = play(TONE, -20.0f, hz[i], 1.0, NULL);
+            for (unsigned n = 0u; n < 5u; n++) {
+                if (slots != 0u) {
+                    rekey();
+                }
+                play(TONE, -20.0f, hz[i], 11.6, NULL);
+                last = play(TONE, -20.0f, hz[i], 1.0, NULL);
+            }
+            CHECK(last > first - 6.0f, "-20 dBFS at %.0f Hz, %s: %.1f dB after a minute",
+                  hz[i], slots != 0u ? "12.6 s slots" : "one key-down",
+                  (double)(last - first));
+        }
+    }
+}
+
+/* Host speech often has digital silence in its pauses. The threshold climbs
+ * while the voice is on, so the pauses must bring it back. */
+static void test_silent_pauses(void)
+{
+    float first = 0.0f;
+    float last  = 0.0f;
+
+    start();
+    for (unsigned n = 0u; n < 60u; n++) {
+        last = play(TONE, -30.0f, 750.0, 0.3, NULL);
+        play(ZEROS, 0.0f, 0.0, 0.2, NULL);
+        if (n == 1u) {
+            first = last;
+        }
+    }
+    CHECK(fabsf(last - first) < 1.0f,
+          "bursts with silent pauses: %+.1f dB after 30 s", (double)(last - first));
+}
+
+/* However quiet the background, the threshold stops 30 dB under its default. */
+static void test_threshold_floor(void)
+{
+    SdrCompressorStats st;
+    float th_default;
+
+    start();
+    Sdr_Compressor_GetStats(&st);
+    th_default = st.threshold;
+    play(HISS, -72.0f, 0.0, 10.0, NULL);
+    Sdr_Compressor_GetStats(&st);
+    CHECK(st.threshold > th_default - 30.5f,
+          "-72 dBFS noise: threshold fell from %.1f to %.1f dB",
+          (double)th_default, (double)st.threshold);
+}
+
 int main(void)
 {
     test_roundoff();
@@ -184,6 +350,10 @@ int main(void)
     test_threshold_tracking();
     test_unity_crossing();
     test_compression_ratio();
+    test_silence_keeps_gain();
+    test_steady_tone_holds();
+    test_silent_pauses();
+    test_threshold_floor();
     if (failures == 0) {
         printf("test_compressor: all pass\n");
     }
