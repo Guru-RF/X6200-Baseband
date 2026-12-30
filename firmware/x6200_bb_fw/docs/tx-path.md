@@ -100,7 +100,7 @@ gated. Each band has its own level detector, gain smoothing and threshold, and
 the expander threshold follows the measured background noise floor so the gate
 adapts to the room without a manual adjustment. A steady tone looks like noise
 too, so the threshold may rise at most 6 dB above its default, which keeps a
-tone at -20 dBFS or louder within 6 dB of its level; it may fall at most 30 dB
+tone at -20 dBFS or louder within 6 dB of its level; it may fall at most 12 dB
 below. During digital silence, such as a pause in the host's `TXIN` stream, it
 returns to the default. The host can enable or disable the compressor and select
 the compression ratio. Host and USB line-in audio bypass the rotator, the

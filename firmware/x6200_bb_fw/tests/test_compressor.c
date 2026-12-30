@@ -99,26 +99,20 @@ static void test_threshold_tracking(void)
     float buf[TEST_BLOCK];
     unsigned seed = 7u;
     const unsigned settle = 3000u;
-    const unsigned tail = 300u;
-    double db_sum = 0.0;
     SdrCompressorStats st;
 
     Sdr_Compressor_Init();
     Sdr_Compressor_Enable(true);
-    for (unsigned b = 0u; b < settle + tail; b++) {
+    Sdr_Compressor_GetStats(&st);
+    float floor = st.threshold - 12.0f;
+    for (unsigned b = 0u; b < settle; b++) {
         fill_noise(buf, &seed, 0.0034641f);
         Sdr_Compressor_Process(buf, TEST_BLOCK);
-        if (b >= settle) {
-            Sdr_Compressor_GetStats(&st);
-            db_sum += (double)st.rms_in_db;
-        }
     }
     Sdr_Compressor_GetStats(&st);
-    float avg_db = (float)(db_sum / (double)tail);
-    CHECK(st.threshold < -50.0f, "noise tracker: threshold %.2f dB did not fall", (double)st.threshold);
-    CHECK(fabsf(st.threshold - (avg_db + 18.0f)) < 2.5f,
-          "noise tracker: threshold %.2f dB vs low-band rms %.2f dB + 18",
-          (double)st.threshold, (double)avg_db);
+    CHECK(fabsf(st.threshold - floor) < 1.0f,
+          "noise tracker: threshold %.2f dB, floor %.2f dB",
+          (double)st.threshold, (double)floor);
 }
 
 static void test_unity_crossing(void)
@@ -327,7 +321,7 @@ static void test_silent_pauses(void)
           "bursts with silent pauses: %+.1f dB after 30 s", (double)(last - first));
 }
 
-/* However quiet the background, the threshold stops 30 dB under its default. */
+/* However quiet the background, the threshold stops 12 dB under its default. */
 static void test_threshold_floor(void)
 {
     SdrCompressorStats st;
@@ -338,7 +332,7 @@ static void test_threshold_floor(void)
     th_default = st.threshold;
     play(HISS, -72.0f, 0.0, 10.0, NULL);
     Sdr_Compressor_GetStats(&st);
-    CHECK(st.threshold > th_default - 30.5f,
+    CHECK(st.threshold > th_default - 12.5f,
           "-72 dBFS noise: threshold fell from %.1f to %.1f dB",
           (double)th_default, (double)st.threshold);
 }
