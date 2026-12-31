@@ -1,0 +1,32 @@
+# One-shot pack of the rfg10 image. Uses the repo secret XGF_KEY and never prints it.
+name: pack-xgf
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pack-xgf.yml
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi ninja-build
+      - run: python3 -m pip install --user pycryptodome
+      - run: cmake --preset Release && cmake --build build/Release
+      - name: pack xgf
+        env:
+          XGF_KEY: ${{ secrets.XGF_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -c 'import os, pathlib; p=pathlib.Path("xgf.key"); p.write_text(os.environ["XGF_KEY"]); p.chmod(0o600)'
+          python3 tools/make_xgf.py --key-file xgf.key \
+            build/Release/x6200_bb_fw.bin x6200_bb_fw_1.2.4-rfg10.xgf
+          rm -f xgf.key
+          test -s x6200_bb_fw_1.2.4-rfg10.xgf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x6200_bb_fw_1.2.4-rfg10.xgf
+          path: x6200_bb_fw_1.2.4-rfg10.xgf
+          if-no-files-found: error
