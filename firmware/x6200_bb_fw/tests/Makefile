@@ -27,8 +27,9 @@ AGC_SRCS     = test_agc.c ../App/SDR/sdr_agc.c \
                $(CMSIS)/Source/BasicMathFunctions/arm_scale_f32.c
 STATE_SRCS   = test_radio_state.c ../App/app_radio_state.c
 PTT_SRCS     = test_ptt.c ../App/app_ptt.c ../App/app_radio.c
+RX_EPOCH_SRCS = test_rx_epoch.c
 BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_hostlink_ext \
-       test_codec test_agc test_radio_state test_ptt
+       test_codec test_agc test_radio_state test_ptt test_rx_epoch
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
@@ -71,6 +72,9 @@ test_pca9535: $(PCA9535_SRCS)
 
 test_cobs: $(COBS_SRCS)
 	$(CC) $(CFLAGS) -I../App $(INCLUDES) -o $@ $(COBS_SRCS)
+
+test_rx_epoch: $(RX_EPOCH_SRCS) ../Devices/drv_fpga.h
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $(RX_EPOCH_SRCS)
 
 # stubs_codec: the HAL types and Core headers drv_codec.c names. It comes first
 # so its stm32h7xx_hal.h is the one the Platform headers pick up.
@@ -127,6 +131,7 @@ run: $(BINS)
 	./test_agc
 	./test_radio_state
 	./test_ptt
+	./test_rx_epoch
 
 clean:
 	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr
