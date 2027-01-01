@@ -36,7 +36,7 @@ RDS_SRCS     = test_rds.c ../App/app_hostlink_ext.c ../App/SDR/sdr_rds.c ../App/
                $(CMSIS)/Source/SupportFunctions/arm_fill_f32.c \
                $(CMSIS)/Source/BasicMathFunctions/arm_offset_f32.c
 BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_hostlink_ext \
-       test_codec test_agc test_radio_state test_ptt test_rx_epoch test_rds
+       test_codec test_agc test_radio_state test_ptt test_rx_epoch test_rds test_telemetry
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
@@ -63,6 +63,8 @@ TX_SRCS   = tx_chain_harness.c \
             $(CMSIS)/Source/BasicMathFunctions/arm_scale_f32.c \
             $(CMSIS)/Source/StatisticsFunctions/arm_power_f32.c
 TX_DEPS   = $(TX_SRCS) ../App/SDR/sdr_tx.c $(wildcard ../App/SDR/*.h ../App/*.h)
+TELEM_SRCS = test_telemetry.c ../App/app_telemetry.c ../App/SDR/sdr_tx.c \
+             $(filter-out tx_chain_harness.c ../App/app_alc.c,$(TX_SRCS))
 
 .PHONY: all run run-tx clean
 
@@ -121,6 +123,13 @@ test_rds: $(RDS_SRCS) ../App/SDR/sdr_rds.h ../App/SDR/sdr_rds_filters.h $(wildca
 	    -Istubs_hostlink -I../App -I../App/SDR \
 	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(RDS_SRCS) -lm
 
+# The TX chain and the packet it reports its level in. stubs_comp first, for its
+# empty IRQ guards; stubs_ptt for the HAL types bsp_board.h names.
+test_telemetry: $(TELEM_SRCS) $(wildcard ../App/SDR/*.h ../App/*.h)
+	$(CC) $(CFLAGS) -Wno-ignored-qualifiers -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 \
+	    -DBSP_PROF_ENABLE=0 -Istubs_comp -Istubs_ptt -I../App -I../App/SDR -I../Core/Inc $(INCLUDES) \
+	    -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(TELEM_SRCS) -lm
+
 tx_chain_harness: $(TX_DEPS)
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
 
@@ -147,6 +156,7 @@ run: $(BINS)
 	./test_ptt
 	./test_rx_epoch
 	./test_rds
+	./test_telemetry
 
 clean:
 	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr

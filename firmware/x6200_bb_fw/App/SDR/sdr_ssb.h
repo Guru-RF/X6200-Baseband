@@ -20,3 +20,9 @@ float Sdr_SSB_GetSignalMetric(void);
  * selective IIR pair, peak-held between reads. Holds the last value while no
  * block runs. Calibrated by SDR_SSB_LEVEL_DB_OFFSET. */
 float Sdr_SSB_Get_Rx_Level_Db(void);
+
+/* TX input level in dB: peak IQ envelope power after the modulator, before
+ * CESSB, held between reads. Returns false when no mod block ran since the
+ * previous read or reset; on true writes the dB level, with the floor for zero
+ * power. */
+bool Sdr_SSB_Get_Tx_Level_Db(float *db);

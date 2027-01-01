@@ -35,6 +35,7 @@
  * meter reads. */
 #define SDR_SSB_LEVEL_EMA_MS   3u
 #define SDR_SSB_LEVEL_DB_OFFSET (-0.0f)
+#define SDR_SSB_TX_LEVEL_FLOOR_DB (-120.0f)
 
 /* Squelch marker: the 400 Hz reference band of the low metric band (300..700).
  * s_state.filter_low/high give the user passband; the noise estimate is scaled
@@ -72,8 +73,15 @@ static float s_level_ema;
 static float s_level_peak;
 static float s_level_db_last = -127.0f;
 
+/* TX level tap: maximum IQ envelope power after the modulator, before CESSB. */
+static struct {
+    float peak_power;
+    bool  fresh;
+} s_tx_level;
+
 static struct {
     SdrModulation rx_mode;
+    SdrModulation tx_mode;
     AppRadioMode radio_mode;
     uint32_t filter_low;
     uint32_t filter_high;
@@ -212,6 +220,22 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
     }
 }
 
+static void ssb_tx_level_reset_locked(void) {
+    s_tx_level.peak_power = 0.0f;
+    s_tx_level.fresh = false;
+}
+
+static void on_tx_cfg(const SdrTxCfg *cfg, void *user) {
+    (void)user;
+    if (cfg->tx_mode == s_state.tx_mode) {
+        return;
+    }
+    s_state.tx_mode = cfg->tx_mode;
+    uint32_t key = Bsp_Irq_SaveLow();
+    ssb_tx_level_reset_locked();
+    Bsp_Irq_RestoreLow(key);
+}
+
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
     if (s_state.radio_mode == APP_RADIO_MODE_RX) {
@@ -227,6 +251,7 @@ static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
         uint32_t key = Bsp_Irq_SaveLow();
         s_pending.fir_reset = true;
         s_pending.metric_reset = true;
+        ssb_tx_level_reset_locked();
         Bsp_Irq_RestoreLow(key);
     }
     s_state.radio_mode = evt->mode;
@@ -259,9 +284,14 @@ void Sdr_SSB_Init(void)
     s_level_ema     = 0.0f;
     s_level_peak    = 0.0f;
     s_level_db_last = -127.0f;
+    s_state.tx_mode = SDR_MOD_WFM;
+    ssb_tx_level_reset_locked();
 
     if (App_Event_SubscribeRxCfg(on_rx_cfg, NULL) != 0) {
         LOG_ERROR("App_Event_SubscribeRxCfg failed");
+    }
+    if (App_Event_SubscribeTxCfg(on_tx_cfg, NULL) != 0) {
+        LOG_ERROR("App_Event_SubscribeTxCfg failed");
     }
     if (App_Event_SubscribeRxTx(on_rx_tx, NULL)) {
         LOG_ERROR("App_Event_SubscribeRxTx failed");
@@ -390,6 +420,18 @@ static void process_ssb_mod(const float *audio, Sdr_IQ_Data *data, bool lower)
 
     // Filters for audio should be already applied
     Sdr_Sideband_Mod(audio, data, lower);
+
+    float peak_power = 0.0f;
+    for (uint32_t i = 0u; i < data->size; i++) {
+        float power = data->i[i] * data->i[i] + data->q[i] * data->q[i];
+        if (power > peak_power) {
+            peak_power = power;
+        }
+    }
+    if (peak_power > s_tx_level.peak_power) {
+        s_tx_level.peak_power = peak_power;
+    }
+    s_tx_level.fresh = true;
 }
 
 void Sdr_LSB_Mod(const float *audio, Sdr_IQ_Data *data)
@@ -421,4 +463,32 @@ float Sdr_SSB_Get_Rx_Level_Db(void)
         s_level_db_last = Sdr_Pow2Db(peak) + SDR_SSB_LEVEL_DB_OFFSET;
     }
     return s_level_db_last;
+}
+
+bool Sdr_SSB_Get_Tx_Level_Db(float *db)
+{
+    if (db == 0) {
+        return false;
+    }
+
+    uint32_t key   = Bsp_Irq_SaveLow();
+    bool     fresh = s_tx_level.fresh;
+    float    peak  = s_tx_level.peak_power;
+
+    s_tx_level.peak_power = 0.0f;
+    s_tx_level.fresh      = false;
+    Bsp_Irq_RestoreLow(key);
+
+    if (!fresh) {
+        return false;
+    }
+    if (!(peak > 0.0f)) {
+        *db = SDR_SSB_TX_LEVEL_FLOOR_DB;
+        return true;
+    }
+    float level = Sdr_Pow2Db(peak);
+
+    *db = (level > SDR_SSB_TX_LEVEL_FLOOR_DB) ? level
+                                              : SDR_SSB_TX_LEVEL_FLOOR_DB;
+    return true;
 }

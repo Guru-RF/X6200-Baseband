@@ -141,7 +141,9 @@ class Harness:
             d = np.fromfile(f'{prefix}.{ext}', np.float32).astype(np.float64)
             return d[0::2] + 1j * d[1::2]
 
-        taps = dict(iq12=iq('iq12'), iq48=iq('iq48'), log=result.stderr.strip())
+        taps = dict(iq12=iq('iq12'), iq48=iq('iq48'), log=result.stderr.strip(),
+                    txlevel=np.fromfile(f'{prefix}.txlevel', np.float32)
+                    .astype(np.float64))
         if str(keys.get('alc', 0)) == '1':
             taps['alc48'] = iq('alc48')
             taps['gain'] = np.fromfile(f'{prefix}.gain48', np.float32).astype(np.float64)
@@ -158,6 +160,8 @@ class Harness:
         n48 = 2 * N_IN
         out = dict(log=taps['log'])
         out['iq12'] = taps['iq12'][-n48 // 4:]
+        per = len(taps['txlevel']) // PERIODS
+        out['txlevel'] = taps['txlevel'][-per:] if per else taps['txlevel']
         for key in ('iq48', 'alc48', 'gain'):
             if key in taps:
                 out[key] = taps[key][-n48:]
@@ -299,6 +303,28 @@ def main():
     print(f'\n4. Key-down after a full-level transmission: leftover peak at the '
           f'CESSB output {stale:.6f}')
     check(stale == 0.0, f'CESSB state survives the end of a transmission: {stale:.4f}')
+
+    # 5. TX input level tap: peak envelope after the SSB modulator, before CESSB.
+    print('\n5. TX input level tap, 1 kHz tone at 0.5 amplitude')
+    t = np.arange(N_IN) / FS_IN
+    tone = 0.5 * np.cos(2 * np.pi * 1000.0 * t)
+    baseline = None
+    for mode, cessb in (('usb', 0), ('usb', 1), ('lsb', 0),
+                        ('usbd', 1), ('lsbd', 0)):
+        lv = harness.run_periodic(tone, 0, cessb=cessb, mode=mode)['txlevel']
+        level = lv[-1]
+        print(f'   {mode:4s} CESSB {"on" if cessb else "off"}: '
+              f'{level:7.2f} dB')
+        check(np.all(lv > -120.0), f'{mode}: TX level reported no block')
+        check(abs(level + 6.02) < 0.5,
+              f'{mode} CESSB {cessb}: TX level {level:.2f} dB, expected about -6.02')
+        if baseline is None:
+            baseline = lv
+        else:
+            diff = np.max(np.abs(lv - baseline))
+            check(diff < 0.01,
+                  f'{mode} CESSB {cessb}: TX level differs from pre-CESSB '
+                  f'baseline by {diff:.3f} dB')
 
     if failures:
         print('\nFAIL')

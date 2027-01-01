@@ -135,6 +135,11 @@ level. In the host model speech keeps its power, while loud continuous signals
 lose about 1 dB at the default level and up to 4 dB at +6 dB. This has not been
 run on a radio. `make -C tests run-tx` checks it with notched noise.
 
+Too much input is shown, not corrected. The peak of the modulator output, in
+front of CESSB, goes to the host as the TX level (see
+[host-protocol.md](host-protocol.md#tx-level)). Nothing in the base acts on it:
+the microphone gain is the host's to set.
+
 The ALC remains downstream of CESSB and works on the envelope-linear IQ, so the
 resulting PEP gain for a given level is confirmed on hardware.
 
