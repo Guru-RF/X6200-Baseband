@@ -226,10 +226,15 @@ release of a host/firmware pair, so a host can tell the layouts apart.
 
 ### TX level
 
-While the radio transmits LSB, USB, LSB-D or USB-D, the OEM telemetry packet
-carries how hot the signal is: the peak of the I/Q envelope between the modulator
-and CESSB since the previous packet. It is a signed byte at offset `0x216`, which
-the OEM layout reserves, and the packet stays 552 bytes.
+While the radio transmits LSB, USB, LSB-D or USB-D, both telemetry profiles
+report the peak of the I/Q envelope between the modulator and CESSB since the
+previous packet. The level is a signed byte.
+
+- The 552-byte OEM packet carries the level at `0x216`, in a byte the OEM
+  layout reserves.
+- Profile 1 (version 0) now uses 1064 bytes. The level is at `0x420`, just
+  after `hkey`. Three reserved bytes at `0x421..0x423` are zero. The CRC at
+  `0x424` covers all preceding bytes, including the level and reserved bytes.
 
 | Value | Meaning |
 |---|---|
@@ -245,10 +250,8 @@ the OEM layout reserves, and the packet stays 552 bytes.
   up to +4 dB with it, the default. So a reading above 0 dB shows that the
   microphone is hot, not by how much. The line inputs read true up to 0 dB, where
   their ADC starts to clip.
-- Older versions of this firmware send `0`, on receive too. One that has the level
-  sends `-128` on receive, so a host can tell them apart.
-- The new packet (profile 1) does not carry it: it has no spare byte, and a host
-  drops a packet that is not the size it expects.
+- Older firmware without the meter sends `0` at `0x216` in the OEM packet,
+  even on receive. Firmware with the meter sends `-128` on receive.
 
 ### RDS report
 

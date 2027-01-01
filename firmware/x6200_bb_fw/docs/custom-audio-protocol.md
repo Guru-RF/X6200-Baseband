@@ -115,9 +115,10 @@ loss but must tolerate gaps and wrap.
 
 ## Telemetry chunking
 
-The telemetry packet (the same 552 B `telemetry_flow_t` the default stream
-sends, with its own `magic` and trailing `crc32`) is split into equal
-`TELEM_CHUNK` frames:
+The custom stream splits the selected telemetry packet into `TELEM_CHUNK`
+frames of up to 92 data bytes each. Profile 0 carries the same 552-byte
+`telemetry_flow_t` as the default stream. Profile 1 carries the 1064-byte
+`telemetry_flow_v1_t` (version 0).
 
 - `frame_id` increments once per telemetry packet;
 - `off` is the byte offset of `data` inside the packet;
