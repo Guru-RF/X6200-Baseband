@@ -1,8 +1,10 @@
 /* Host test for App/app_radio_state.c: the AGC must run in the mode stored for
  * the active VFO, also after an A/B switch. The apply step used to compare the
  * new VFO's mode with that same VFO's old one, so a switch left the AGC in the
- * mode of the VFO it came from. Built against the real source; what it drives
- * is a stand-in, and the AGC's records the mode it is given. */
+ * mode of the VFO it came from. And the RDS decoder must forget its station
+ * when the receiver moves to another frequency, only then. Built against the
+ * real source; what it drives is a stand-in, and the AGC's records the mode it
+ * is given. */
 #include <stdio.h>
 #include "app_alc.h"
 #include "app_atu.h"
@@ -17,6 +19,7 @@
 #include "drv_fpga.h"
 #include "sdr_agc.h"
 #include "sdr_cw.h"
+#include "sdr_rds.h"
 #include "sdr_rx.h"
 #include "sdr_spectrum.h"
 #include "sdr_squelch.h"
@@ -25,6 +28,9 @@
 static SdrAgcMode running = SDR_AGC_OFF;
 static int        configures;
 void Sdr_AGC_SetMode(SdrAgcMode mode) { running = mode; configures++; }
+
+static int rds_clears;
+void Sdr_RDS_Clear(void) { rds_clears++; }
 
 int  Bsp_Log_Print(BspLogLevel level, const char *tag, const char *fmt, ...)
 { (void)level; (void)tag; (void)fmt; return 0; }
@@ -107,6 +113,23 @@ static void switch_to(AppRadioVfo vfo)
     App_RadioState_Apply();
 }
 
+/* The receive frequency was changed `n` times since the last call. */
+static void expect_clears(const char *step, int n)
+{
+    if (rds_clears != n) {
+        failures++;
+        printf("FAIL: %s: RDS cleared %d times, expected %d\n", step, rds_clears, n);
+    }
+    rds_clears = 0;
+}
+
+static void tune(AppRadioVfo vfo, uint32_t freq_hz)
+{
+    App_RadioState_Begin();
+    App_RadioState_SetFreq(vfo, freq_hz);
+    App_RadioState_Apply();
+}
+
 int main(void)
 {
     App_RadioState_Init();
@@ -143,6 +166,16 @@ int main(void)
     expect("switch to B and set it to slow in one block", SDR_AGC_SLOW, 1);
     host_block(A, A, SLOW);
     expect("switch to A and set it to B's mode in one block", SDR_AGC_SLOW, 0);
+
+    expect_clears("both VFOs on one frequency", 0);
+    tune(A, 98000000u);
+    expect_clears("on A, A to 98.0 MHz", 1);
+    tune(A, 98000000u);
+    expect_clears("on A, A to 98.0 MHz again", 0);
+    tune(B, 101500000u);
+    expect_clears("on A, B to 101.5 MHz", 0);
+    switch_to(B);
+    expect_clears("A 98.0, B 101.5: switch to B", 1);
 
     if (failures == 0) {
         printf("test_radio_state: all pass\n");

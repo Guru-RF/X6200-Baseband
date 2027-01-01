@@ -159,7 +159,8 @@ nothing.
 
 The base map has no spare room for new controls, so the firmware adds a separate
 page for commands the base protocol does not carry. The command area is
-**write-only**; a small read-only info block sits at the front of the page.
+**write-only**; a small read-only info block sits at the front of the page, and a
+read-only RDS report behind the commands.
 It lives outside the base ranges so the two never collide.
 
 | Range | Contents |
@@ -167,6 +168,7 @@ It lives outside the base ranges so the two never collide.
 | `0x4000..0x4007` | magic string `R2RFE_FW` (8 bytes), opens the page |
 | `0x4008..0x4013` | read-only info block, readable with the page closed |
 | `0x4100..0x41FF` | command block, one 32-bit word per command at `index*4` |
+| `0x4200..0x421B` | read-only [RDS report](#rds-report), readable with the page closed |
 
 The info block is three 32-bit words, always readable and not gated by the
 magic:
@@ -221,6 +223,50 @@ to the smallest supported power step, so zero-watt transmission is not a mode.
 The magic is compared byte by byte, so it is independent of the payload's
 endianness. The layout version word records the page revision; increment it on a
 release of a host/firmware pair, so a host can tell the layouts apart.
+
+### RDS report
+
+In WFM the firmware decodes RDS, the data signal that broadcast stations send at
+57 kHz beside the sound. The report holds what the tuned station has sent so far:
+its clock time and its name. It is 28 bytes, little-endian:
+
+| Address | Type | Contents |
+|---|---|---|
+| `0x4200` | u8 | report layout, `1` |
+| `0x4201` | u8 | bit 0 = clock time known, bit 1 = programme name known |
+| `0x4202` | u16 | PI code, the station's identification |
+| `0x4204` | u32 | complete RDS groups received since the station was tuned |
+| `0x4208` | u32 | milliseconds since the clock time was true |
+| `0x420C` | u16 | year, UTC |
+| `0x420E` | u8 | month, 1..12 |
+| `0x420F` | u8 | day, 1..31 |
+| `0x4210` | u8 | hour |
+| `0x4211` | u8 | minute |
+| `0x4212` | s8 | the station's local time minus UTC, in half hours |
+| `0x4213` | u8 | clock times received since the station was tuned, stops at 255 |
+| `0x4214` | 8 B | programme name as sent, padded with spaces, not terminated |
+
+**Read the byte at `0x4200` alone first, and the report only when it is `1`.** A
+base without the report has a single zero byte there, and a read that asks for
+more bytes than the base has hangs the link: the base holds the clock line low.
+Then read the report in one transaction, so that all of it is from one moment. A
+field is zero while it is not known.
+
+- The time now is the clock time plus `0x4208`. A station sends its time once a
+  minute, in a group that ends within 0.1 s of the start of that minute.
+- `0x4213` goes up with every clock time received. A host can use it to tell a new
+  time from the one it already has, and to wait for a second one that agrees: the
+  station's own clock can be wrong.
+- Only groups received without a bit error are used, and nothing is corrected. A
+  date before 2026 is dropped as a clock that is not set.
+- Some stations scroll text through the name, so it is reported once all eight
+  characters came twice. Letters without accents and digits are ASCII; the rest
+  follows the RDS character set.
+- The report is emptied when the receive frequency changes, when the radio leaves
+  WFM and when another station takes over the frequency. A clock time is dropped
+  after a day.
+- The decoder runs when the FPGA delivers 192 kHz, `fftdec` 1 and higher. At 0 the
+  report stays empty.
 
 ## Adding a control
 

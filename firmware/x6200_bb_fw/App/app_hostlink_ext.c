@@ -11,6 +11,7 @@
 #include "sdr_agc.h"
 #include "sdr_cessb.h"
 #include "sdr_cw.h"
+#include "sdr_rds.h"
 #include "sdr_tx.h"
 
 #define LOG_TAG "app.hostlink_ext"
@@ -31,6 +32,29 @@
 #define HOSTLINK_EXT_READ_ADDR    0x4008u
 #define HOSTLINK_EXT_READ_WORDS   3u
 #define HOSTLINK_EXT_READ_BYTES   (HOSTLINK_EXT_READ_WORDS * 4u)
+
+/* RDS report, readable with the page closed (see app_hostlink_ext.h). */
+#define HOSTLINK_EXT_RDS_ADDR    0x4200u
+#define HOSTLINK_EXT_RDS_LAYOUT  1u
+#define HOSTLINK_EXT_RDS_CLOCK   0x01u
+#define HOSTLINK_EXT_RDS_NAME    0x02u
+
+typedef struct __attribute__((packed)) {
+    uint8_t  layout;
+    uint8_t  flags;
+    uint16_t pi;
+    uint32_t groups;
+    uint32_t clock_age_ms;
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  hour;
+    uint8_t  minute;
+    int8_t   offset_half_hours;
+    uint8_t  clocks;
+    char     name[SDR_RDS_NAME_LEN];
+} HostlinkExtRds;
+_Static_assert(sizeof(HostlinkExtRds) == 28u, "RDS report layout");
 
 /* Command block word indexes (address 0x4100 + idx * 4). */
 enum {
@@ -136,24 +160,56 @@ bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
     return false;
 }
 
-size_t App_HostLinkExt_Read(uint16_t reg, uint8_t *dst, size_t cap) {
-    size_t off;
-    size_t n;
+static void rds_report(HostlinkExtRds *out) {
+    SdrRdsStatus rds;
 
-    if (dst == 0 || cap == 0u) {
-        return 0u;
-    }
-    if (reg < HOSTLINK_EXT_READ_ADDR ||
-        reg >= HOSTLINK_EXT_READ_ADDR + HOSTLINK_EXT_READ_BYTES) {
-        return 0u;
-    }
-    off = (size_t)(reg - HOSTLINK_EXT_READ_ADDR);
-    n   = HOSTLINK_EXT_READ_BYTES - off;
+    Sdr_RDS_GetStatus(&rds);
+    out->layout = HOSTLINK_EXT_RDS_LAYOUT;
+    out->flags  = (uint8_t)((rds.clock.known ? HOSTLINK_EXT_RDS_CLOCK : 0u) |
+                            (rds.name_known ? HOSTLINK_EXT_RDS_NAME : 0u));
+    out->pi     = rds.pi;
+    out->groups = rds.groups;
+    out->clock_age_ms      = rds.clock.age_ms;
+    out->year              = rds.clock.year;
+    out->month             = rds.clock.month;
+    out->day               = rds.clock.day;
+    out->hour              = rds.clock.hour;
+    out->minute            = rds.clock.minute;
+    out->offset_half_hours = rds.clock.offset_half_hours;
+    out->clocks            = rds.clock.received;
+    memcpy(out->name, rds.name, sizeof(out->name));
+}
+
+/* The part of a read-only block from reg on, as much as fits. */
+static size_t read_block(const void *block, size_t size, size_t off,
+                         uint8_t *dst, size_t cap) {
+    size_t n = size - off;
+
     if (n > cap) {
         n = cap;
     }
-    memcpy(dst, (const uint8_t *)s_info_words + off, n);
+    memcpy(dst, (const uint8_t *)block + off, n);
     return n;
+}
+
+size_t App_HostLinkExt_Read(uint16_t reg, uint8_t *dst, size_t cap) {
+    if (dst == 0 || cap == 0u) {
+        return 0u;
+    }
+    if (reg >= HOSTLINK_EXT_READ_ADDR &&
+        reg < HOSTLINK_EXT_READ_ADDR + HOSTLINK_EXT_READ_BYTES) {
+        return read_block(s_info_words, sizeof(s_info_words),
+                          (size_t)(reg - HOSTLINK_EXT_READ_ADDR), dst, cap);
+    }
+    if (reg >= HOSTLINK_EXT_RDS_ADDR &&
+        reg < HOSTLINK_EXT_RDS_ADDR + sizeof(HostlinkExtRds)) {
+        HostlinkExtRds report;
+
+        rds_report(&report);
+        return read_block(&report, sizeof(report),
+                          (size_t)(reg - HOSTLINK_EXT_RDS_ADDR), dst, cap);
+    }
+    return 0u;
 }
 
 /* TX filter: f_low is the HPF edge in bits 31..16, f_high the LPF edge in

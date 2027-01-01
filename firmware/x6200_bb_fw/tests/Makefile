@@ -28,8 +28,15 @@ AGC_SRCS     = test_agc.c ../App/SDR/sdr_agc.c \
 STATE_SRCS   = test_radio_state.c ../App/app_radio_state.c
 PTT_SRCS     = test_ptt.c ../App/app_ptt.c ../App/app_radio.c
 RX_EPOCH_SRCS = test_rx_epoch.c
+RDS_SRCS     = test_rds.c ../App/app_hostlink_ext.c ../App/SDR/sdr_rds.c ../App/SDR/sdr_wfm.c \
+               ../App/SDR/sdr_fm_disc.c ../App/SDR/sdr_halfband_decim.c \
+               $(CMSIS)/Source/FilteringFunctions/arm_fir_f32.c \
+               $(CMSIS)/Source/FilteringFunctions/arm_fir_init_f32.c \
+               $(CMSIS)/Source/SupportFunctions/arm_copy_f32.c \
+               $(CMSIS)/Source/SupportFunctions/arm_fill_f32.c \
+               $(CMSIS)/Source/BasicMathFunctions/arm_offset_f32.c
 BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_hostlink_ext \
-       test_codec test_agc test_radio_state test_ptt test_rx_epoch
+       test_codec test_agc test_radio_state test_ptt test_rx_epoch test_rds
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
@@ -88,7 +95,7 @@ test_compressor: $(COMP_SRCS)
 	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(COMP_SRCS) -lm
 
 test_hostlink_ext: $(HLEXT_SRCS)
-	$(CC) $(CFLAGS) -Istubs_hostlink -I../App -o $@ $(HLEXT_SRCS)
+	$(CC) $(CFLAGS) -Istubs_hostlink -I../App -I../App/SDR -o $@ $(HLEXT_SRCS)
 
 # -Wno-ignored-qualifiers: sdr_spectrum.h returns a const bool.
 test_agc: $(AGC_SRCS)
@@ -106,6 +113,13 @@ test_ptt: $(PTT_SRCS) stubs_ptt/stm32h7xx_hal.h
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 \
 	    -DBSP_PROF_ENABLE=0 -Istubs_ptt -I../App -I../App/SDR -I../Core/Inc $(INCLUDES) \
 	    -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(PTT_SRCS) -lm
+
+# stubs_hostlink: what the host link drives. The receive path is the real one.
+# M_TWOPI: in the firmware's math.h, not in the host's.
+test_rds: $(RDS_SRCS) ../App/SDR/sdr_rds.h ../App/SDR/sdr_rds_filters.h $(wildcard stubs_hostlink/*.h)
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ '-DM_TWOPI=(M_PI * 2.0)' \
+	    -Istubs_hostlink -I../App -I../App/SDR \
+	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(RDS_SRCS) -lm
 
 tx_chain_harness: $(TX_DEPS)
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
@@ -132,6 +146,7 @@ run: $(BINS)
 	./test_radio_state
 	./test_ptt
 	./test_rx_epoch
+	./test_rds
 
 clean:
 	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr

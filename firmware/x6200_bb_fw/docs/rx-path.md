@@ -20,6 +20,8 @@ flowchart LR
     SQ --> DAC["Audio codec<br/>speaker / headphones"]
     DEMOD --> WFMAF["WFM: de-emphasis and DC filter<br/>+ five-band equalizer, 48 kHz"]
     WFMAF --> SQ
+    DEMOD --> RDS["WFM: RDS decoder<br/>clock time, station name"]
+    RDS --> LINK["Host link"]
     DEMOD --> SM["Signal strength<br/>(S-meter)"]
     RING --> SPEC["Spectrum FFT<br/>512 / 1024 bins"]
     SPEC --> TEL["Host telemetry<br/>waterfall"]
@@ -62,6 +64,13 @@ stay within a range it can run. When the host requests a value outside that
 range, the firmware lowers only the effective value for WFM and keeps the host
 request stored, so leaving WFM restores the requested decimation without a new
 host update.
+
+In WFM the firmware also decodes RDS and reports the station's clock time and name
+to the host (see [host-protocol.md](host-protocol.md#rds-report)). The decoder
+takes the phase from the FM demodulator, before the audio filters remove the
+57 kHz subcarrier, and leaves the sound as it is. It runs when the FPGA delivers
+192 kHz (`fftdec` 1 and higher) and rests at 384 kHz, where the firmware does the
+first decimation itself and spare processor time for a decoder is not proven.
 
 ## Audio processing chain
 

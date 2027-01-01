@@ -12,6 +12,7 @@ target_sources(App PRIVATE
     sdr_fm_disc.c
     sdr_nbfm.c
     sdr_wfm.c
+    sdr_rds.c
     sdr_agc.c
     sdr_squelch.c
     sdr_nr.c

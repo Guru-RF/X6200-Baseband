@@ -16,6 +16,7 @@
 #include "sdr_agc.h"
 #include "sdr_cessb.h"
 #include "sdr_cw.h"
+#include "sdr_rds.h"
 #include "sdr_tx.h"
 
 static AppSchedulerEventFn task;
@@ -104,6 +105,9 @@ void Sdr_Tx_SetFilterFreq(uint32_t low_hz, uint32_t high_hz)
     filter_high = high_hz;
     calls_filter++;
 }
+
+/* The RDS report has its own test, test_rds.c. */
+void Sdr_RDS_GetStatus(SdrRdsStatus *out) { memset(out, 0, sizeof(*out)); }
 
 static void check(int cond, const char *what)
 {
