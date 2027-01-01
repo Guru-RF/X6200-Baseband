@@ -17,6 +17,7 @@
 #include "sdr_config.h"
 #include "sdr_rx.h"
 #include "sdr_cw.h"
+#include "sdr_rds.h"
 #include "sdr_squelch.h"
 #include "sdr_spectrum.h"
 
@@ -419,6 +420,7 @@ void App_RadioState_Apply(void) {
     if (new_rx_freq != old_rx_freq) {
         LOG_DEBUG("rx freq %u", (unsigned)new_rx_freq);
         App_Fpga_SetRxFrequency(new_rx_freq);
+        Sdr_RDS_Clear();
     }
     if (new_tx_freq != old_tx_freq) {
         LOG_DEBUG("tx freq %u", (unsigned)new_tx_freq);

@@ -20,9 +20,10 @@ void Sdr_FmDisc_Reset(Sdr_FmDisc *d) {
     arm_fill_f32(0.0f, d->state, d->state_len);
 }
 
-void Sdr_FmDisc_Process(Sdr_FmDisc *d, const float *i, const float *q,
-                        float *out, uint32_t size) {
+float Sdr_FmDisc_Phase(Sdr_FmDisc *d, const float *i, const float *q,
+                       float *out, uint32_t size) {
     float th = d->turns_threshold;
+    float before;
 
     /* Keep the accumulated turn carry bounded: shift the carry, the previous
      * phase and the FIR state by one threshold (phase-equivalent). */
@@ -36,6 +37,8 @@ void Sdr_FmDisc_Process(Sdr_FmDisc *d, const float *i, const float *q,
         arm_offset_f32(d->state, th, d->state, d->state_len);
     }
 
+    before = d->prev;
+
     Bsp_Cordic_Atan2(i, q, out, size);
     for (uint32_t n = 0; n < size; ++n) {
         out[n] += d->offset;
@@ -48,6 +51,15 @@ void Sdr_FmDisc_Process(Sdr_FmDisc *d, const float *i, const float *q,
         }
         d->prev = out[n];
     }
+    return before;
+}
 
-    arm_fir_f32(&d->diff, out, out, size);
+void Sdr_FmDisc_Diff(Sdr_FmDisc *d, float *buf, uint32_t size) {
+    arm_fir_f32(&d->diff, buf, buf, size);
+}
+
+void Sdr_FmDisc_Process(Sdr_FmDisc *d, const float *i, const float *q,
+                        float *out, uint32_t size) {
+    (void)Sdr_FmDisc_Phase(d, i, q, out, size);
+    Sdr_FmDisc_Diff(d, out, size);
 }

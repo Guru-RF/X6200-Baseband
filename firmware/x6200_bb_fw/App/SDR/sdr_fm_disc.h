@@ -27,3 +27,11 @@ void Sdr_FmDisc_Init(Sdr_FmDisc *d, const float *coeffs, uint16_t taps,
 void Sdr_FmDisc_Reset(Sdr_FmDisc *d);
 void Sdr_FmDisc_Process(Sdr_FmDisc *d, const float *i, const float *q,
                         float *out, uint32_t size);
+
+/* The two halves of Sdr_FmDisc_Process, for a caller that also needs what the
+ * differentiator filters away. Phase fills out with the unwrapped phase in
+ * radians and returns the phase before out[0]; Diff turns it into the
+ * discriminator signal in place. */
+float Sdr_FmDisc_Phase(Sdr_FmDisc *d, const float *i, const float *q,
+                       float *out, uint32_t size);
+void  Sdr_FmDisc_Diff(Sdr_FmDisc *d, float *buf, uint32_t size);

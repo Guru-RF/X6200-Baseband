@@ -259,6 +259,18 @@ required.
 Consequence: choose the filter family from the rate ratio; do not spend taps on a
 stage a half-band can serve.
 
+### RDS is decoded in the sample ISR, and only at 192 kHz
+Context: RDS is a 57 kHz subcarrier in the WFM multiplex, which exists only inside
+the demodulator; the host gets 48 kHz audio and a spectrum.
+Decision: `sdr_rds` runs inside the WFM demodulator, on the unwrapped phase, and
+only while the FPGA delivers 192 kHz. At `fftdec` 0 it rests.
+Why: the Release build in an emulator with a timing model of the core, not a
+measurement on a radio, puts the sample and audio interrupts in WFM at 46..68 % of
+the processor at 192 kHz, of which the decoder takes 2..3 %. At 384 kHz they take
+72..104 % without a decoder, because the first decimation is then done in software.
+Consequence: measure the interrupt time on a radio before running the decoder at
+`fftdec` 0 or adding work to WFM there.
+
 ### A shared spectral noise estimate serves every demodulator
 Context: several blocks (AGC, squelch, level) need a noise floor that does not
 depend on the demodulator.

@@ -11,6 +11,7 @@
 #include "drv_codec.h"
 #include "sdr_fm_disc.h"
 #include "sdr_halfband_decim.h"
+#include "sdr_rds.h"
 #include "sdr_resampling_filters.h"
 #include "sdr_wfm_filters.h"
 
@@ -134,15 +135,21 @@ void Sdr_WFM_Init(void) {
     if (App_Event_SubscribeRxCfg(on_rx_cfg, NULL) != 0) {
         LOG_ERROR("App_Event_SubscribeRxCfg failed");
     }
+    Sdr_RDS_Init();
 }
 
 void Sdr_WFM_Demod(const Sdr_IQ_Data *data, float *audio) {
+    float prev_phase;
+
     if (!data || !data->size || !audio || data->size != SDR_WFM_BLOCK_SIZE) {
         return;
     }
     apply_pending();
 
-    Sdr_FmDisc_Process(&s_disc, data->i, data->q, s_disc_buf, data->size);
+    /* RDS is at 57 kHz, which the differentiator stops: it takes the phase. */
+    prev_phase = Sdr_FmDisc_Phase(&s_disc, data->i, data->q, s_disc_buf, data->size);
+    Sdr_RDS_Process(s_disc_buf, prev_phase, data->size);
+    Sdr_FmDisc_Diff(&s_disc, s_disc_buf, data->size);
 
     /* 192 -> 96 -> 48 kHz; the decimation anti-alias filters also band-limit
      * the audio, so no separate audio LPF is needed. */

@@ -30,6 +30,7 @@ This repository is not affiliated with Xiegu. Flashing base firmware is at your 
 | Compressor: limits on the noise threshold | Digital silence on `TXIN` drove the threshold down without end: after 10 s of zeros faint hiss came out 57 dB louder, in the next transmission too. A steady −20 dBFS tone on the voice path lost 26 dB in a minute, now 1 dB. Host test; not tried on a radio yet | not offered yet |
 | AGC off: fixed gain 80 dB, was 70 | At OpenX6X00's default RF gain an idle band was 24 dB quieter than with the AGC on. Now 14 dB, as on Xiegu's firmware. Host test; not tried on a radio yet | not offered yet |
 | A/B switch applies the new VFO's AGC mode | The AGC stayed in the mode of the VFO you left. Host test; not tried on a radio yet | not offered yet |
+| Wide FM: RDS clock time and station name for the host | FM stations send the time and their name on 57 kHz, which the base filtered out before the host saw anything. It now decodes them and reports both over the host link, so OpenX6X00 can set its clock. Runs with the FPGA at 192 kHz, all OpenX6X00 uses in wide FM; off at 384 kHz, where spare processor time is not proven. Host test; not tried on a radio yet | not offered yet |
 | CI workflow, test ignores | Build and host tests on every push and pull request | [#11](https://github.com/gdyuldin/x6200_bb_fw/pull/11) |
 
 Each change has a host test in `firmware/x6200_bb_fw/tests/`, except the phase rotator. The CESSB changes come with a
