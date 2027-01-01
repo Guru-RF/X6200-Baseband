@@ -134,10 +134,9 @@ tx_chain_harness: $(TX_DEPS)
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
 
 # The same chain with the CESSB correction left out, for test_cessb_notch.py.
-# Host test only: the firmware build never sets this switch.
-tx_chain_harness_nocorr: $(TX_DEPS)
-	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) -DSDR_CESSB_HOST_NO_CORRECTION \
-	    $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
+tx_chain_harness_nocorr: $(TX_DEPS) cessb_nocorr.c
+	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ \
+	    $(filter-out ../App/SDR/sdr_cessb.c,$(TX_SRCS)) cessb_nocorr.c -lm
 
 run-tx: tx_chain_harness tx_chain_harness_nocorr
 	$(PYTHON) test_tx_splatter.py ./tx_chain_harness

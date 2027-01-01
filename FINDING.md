@@ -1,8 +1,8 @@
 # X6200 USB notch fill under sustained CESSB drive
 
 > Written for our earlier CESSB, the two clip passes in `v1.2.4-rfg1` and `-rfg3`. The figures, files and line numbers
-> below are from that version. The limiter it led to now runs in front of Georgy's two-stage CESSB, and the checks are
-> in `firmware/x6200_bb_fw/tests/test_cessb_notch.py`.
+> below are from that version. The limiter it led to has been removed: Georgy's two-stage CESSB runs as he designed it,
+> and the fill is accepted as its cost. `firmware/x6200_bb_fw/tests/test_cessb_notch.py` still prints it.
 
 **The host test understated the drive into the envelope clipper.** The extra
 drive in the existing line-in model reproduces the RF symptom in the original

@@ -126,14 +126,11 @@ the TX mode or passband changes, when enabled after being disabled, and at the
 end of transmission. AM, NFM, CW and the tune and calibration carriers bypass
 it.
 
-A sustained-peak limiter sits in front of the first stage. The correction
-filters pass the clipping products that fall inside the passband, so a signal
-that keeps the stage clipping would fill the gaps in its own spectrum. The
-limiter follows the signal's peak across syllables and lowers the drive, below
-unity gain if needed, until a sustained peak stays at 0.95 of the clipping
-level. In the host model speech keeps its power, while loud continuous signals
-lose about 1 dB at the default level and up to 4 dB at +6 dB. This has not been
-run on a radio. `make -C tests run-tx` checks it with notched noise.
+The correction removes what the clipping puts outside the passband. What falls
+inside it stays, and that is the price of the higher average power: a signal
+that stays loud, such as noise, fills the empty parts of its own band, more so
+at a higher level setting. The drive is not turned down for it.
+`make -C tests run-tx` prints this fill for noise with a notch, as a diagnostic.
 
 Too much input is shown, not corrected. The peak of the modulator output, in
 front of CESSB, goes to the host as the TX level (see
