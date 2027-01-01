@@ -15,6 +15,10 @@
  *                       chunks only.
  * Byte offsets and sizes are fixed by the host protocol; field names are local
  * only. Each trailing crc is CRC-32/MPEG-2 over the bytes before it.
+ * tx_audio_level: -128 = no measurement; otherwise the level in 0.2 dB steps
+ * from -6 to +18 dB clamped and rounded, i.e. -30..90. Only telemetry_flow_t
+ * has it, in a byte the OEM layout reserves. v1 has no spare byte, and its
+ * readers drop a packet of any other size.
  */
 #define TELEMETRY_MAGIC(version) \
     ((0xAA5555AAu & 0x00FFFFFFu) | ((uint32_t)(version) << 24))
@@ -66,7 +70,8 @@ typedef struct {
     int8_t   bat_temp;          /* degC */
     uint32_t atu_params;        /* APP_ATU_PARAMS_* packed L/C/switch */
     uint16_t shutdown_count;    /* seconds to auto-off */
-    uint16_t reserved_3[5];
+    int8_t   tx_audio_level;    /* TX peak before CESSB, 0.2 dB */
+    uint8_t  reserved_3[9];
     uint32_t hkey;
     uint32_t crc;
 } telemetry_flow_t;
@@ -85,7 +90,8 @@ _Static_assert(offsetof(telemetry_flow_t, batcap) == 0x20e, "batcap offset");
 _Static_assert(offsetof(telemetry_flow_t, bat_temp) == 0x20f, "bat_temp offset");
 _Static_assert(offsetof(telemetry_flow_t, atu_params) == 0x210, "atu_params offset");
 _Static_assert(offsetof(telemetry_flow_t, shutdown_count) == 0x214, "shutdown_count offset");
-_Static_assert(offsetof(telemetry_flow_t, reserved_3) == 0x216, "reserved_3 offset");
+_Static_assert(offsetof(telemetry_flow_t, tx_audio_level) == 0x216, "tx_audio_level offset");
+_Static_assert(offsetof(telemetry_flow_t, reserved_3) == 0x217, "reserved_3 offset");
 _Static_assert(offsetof(telemetry_flow_t, hkey) == 0x220, "hkey offset");
 _Static_assert(offsetof(telemetry_flow_t, crc) == 0x224, "crc offset");
 

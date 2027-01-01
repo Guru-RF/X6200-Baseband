@@ -17,7 +17,7 @@
  *   in         raw float32 mono.  48 kHz for input=host and input=mic; 24 kHz
  *              for input=txin, which is quantised to int16 and goes through
  *              the firmware's 24 -> 48 kHz interpolator like TXIN frames.
- *   mode=usb|lsb      (usb)
+ *   mode=usb|lsb|usbd|lsbd (usb)
  *   cessb=0|1         (1)   level=<dB> (0.0)
  *   input=host|mic|txin (host)
  *              host: line-in, mic_input = false (HPF and LPF only).
@@ -37,6 +37,8 @@
  *   <prefix>.audio48  mono, modulator audio after the TX filters (48 kHz)
  *   <prefix>.iq12     I/Q interleaved, 12 kHz, modulator + CESSB output
  *   <prefix>.iq48     I/Q interleaved, 48 kHz, Sdr_Tx_Process output
+ *   <prefix>.txlevel  raw float32 dB per block, Sdr_SSB_Get_Tx_Level_Db()
+ *                     after the block (-128 when no block was measured)
  *   <prefix>.alc48    I/Q interleaved, 48 kHz, after the ALC (alc=1 only),
  *                     divided by the static drive scale so that an untouched
  *                     signal keeps its amplitude
@@ -63,8 +65,9 @@
 
 /* ---- platform edge ------------------------------------------------------ */
 
-static AppEventTxCfgFn s_tx_cfg_cb;
-static void           *s_tx_cfg_user;
+static AppEventTxCfgFn s_tx_cfg_cb[APP_EVENT_MAX_SUBSCRIBERS];
+static void           *s_tx_cfg_user[APP_EVENT_MAX_SUBSCRIBERS];
+static uint32_t        s_tx_cfg_n;
 
 static AppEventRxTxFn  s_rxtx_cb[APP_EVENT_MAX_SUBSCRIBERS];
 static void           *s_rxtx_user[APP_EVENT_MAX_SUBSCRIBERS];
@@ -99,8 +102,12 @@ int App_Event_SubscribeRxCfg(AppEventRxCfgFn cb, void *user)
 
 int App_Event_SubscribeTxCfg(AppEventTxCfgFn cb, void *user)
 {
-    s_tx_cfg_cb   = cb;
-    s_tx_cfg_user = user;
+    if (s_tx_cfg_n >= APP_EVENT_MAX_SUBSCRIBERS) {
+        return -1;
+    }
+    s_tx_cfg_cb[s_tx_cfg_n]   = cb;
+    s_tx_cfg_user[s_tx_cfg_n] = user;
+    s_tx_cfg_n++;
     return 0;
 }
 
@@ -258,7 +265,7 @@ int main(int argc, char **argv)
     SdrAudioInterp   txin_interp;
     SdrModulation    mode;
     SdrTxCfg         cfg;
-    FILE            *fin, *f_audio, *f_iq12, *f_iq48;
+    FILE            *fin, *f_audio, *f_iq12, *f_iq48, *f_txlevel;
     FILE            *f_alc = NULL, *f_gain = NULL;
     const char      *v;
     bool             cessb_on, comp_on, mic_input, alc_on;
@@ -272,8 +279,10 @@ int main(int argc, char **argv)
     fprintf(stderr, "alc_fast_limit_percent: %u\n",
             (unsigned)APP_ALC_FAST_LIMIT_PERCENT);
 
-    mode     = strcmp(arg_get(argc, argv, "mode", "usb"), "lsb") == 0
-                   ? SDR_MOD_LSB : SDR_MOD_USB;
+    v        = arg_get(argc, argv, "mode", "usb");
+    mode     = strcmp(v, "lsb") == 0  ? SDR_MOD_LSB
+             : strcmp(v, "lsbd") == 0 ? SDR_MOD_LSB_D
+             : strcmp(v, "usbd") == 0 ? SDR_MOD_USB_D : SDR_MOD_USB;
     cessb_on = atoi(arg_get(argc, argv, "cessb", "1")) != 0;
     level_db = (float)atof(arg_get(argc, argv, "level", "0.0"));
     v        = arg_get(argc, argv, "input", "host");
@@ -298,6 +307,7 @@ int main(int argc, char **argv)
     f_audio = open_out(argv[2], "audio48");
     f_iq12  = open_out(argv[2], "iq12");
     f_iq48  = open_out(argv[2], "iq48");
+    f_txlevel = open_out(argv[2], "txlevel");
 
     /* Same order as the firmware start-up for the parts used here. */
     Sdr_Resample_Init();
@@ -312,8 +322,8 @@ int main(int argc, char **argv)
     Sdr_Compressor_Enable(comp_on);
     Sdr_Cessb_SetParams(cessb_on, level_db);
     cfg.tx_mode = mode;
-    if (s_tx_cfg_cb != NULL) {
-        s_tx_cfg_cb(&cfg, s_tx_cfg_user);
+    for (uint32_t n = 0; n < s_tx_cfg_n; ++n) {
+        s_tx_cfg_cb[n](&cfg, s_tx_cfg_user[n]);
     }
     notify_rx_tx(APP_RADIO_MODE_TX);
 
@@ -397,6 +407,11 @@ int main(int argc, char **argv)
         fwrite(s_audio_bpf, sizeof(float), DRV_CODEC_BLOCK_FRAMES, f_audio);
         write_iq(f_iq12, s_iq_i, s_iq_q, DRV_CODEC_BLOCK_FRAMES / 4u);
         write_iq(f_iq48, out_i, out_q, DRV_CODEC_BLOCK_FRAMES);
+        {
+            float tx_db;
+            float tx_level = Sdr_SSB_Get_Tx_Level_Db(&tx_db) ? tx_db : -128.0f;
+            fwrite(&tx_level, sizeof(tx_level), 1, f_txlevel);
+        }
 
         if (alc_on) {
             /* The ALC look-ahead line is one block: its output is the
@@ -440,5 +455,6 @@ int main(int argc, char **argv)
     fclose(f_audio);
     fclose(f_iq12);
     fclose(f_iq48);
+    fclose(f_txlevel);
     return 0;
 }

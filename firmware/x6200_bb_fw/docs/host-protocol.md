@@ -224,6 +224,32 @@ The magic is compared byte by byte, so it is independent of the payload's
 endianness. The layout version word records the page revision; increment it on a
 release of a host/firmware pair, so a host can tell the layouts apart.
 
+### TX level
+
+While the radio transmits LSB, USB, LSB-D or USB-D, the OEM telemetry packet
+carries how hot the signal is: the peak of the I/Q envelope between the modulator
+and CESSB since the previous packet. It is a signed byte at offset `0x216`, which
+the OEM layout reserves, and the packet stays 552 bytes.
+
+| Value | Meaning |
+|---|---|
+| `-128` | not measured: on receive, in any other mode, or when no audio was processed since the previous packet |
+| `-30..90` | the level in steps of 0.2 dB, -6 to +18 dB; a level beyond either end reads as that end |
+
+- In LSB and USB, CESSB starts to clip at 0 dB with its level setting at 0 dB, the
+  default. Each dB of that setting brings this point down by one. LSB-D and USB-D
+  have no CESSB: there the ALC limits a signal above 0 dB.
+- On the microphone and `TXIN` the compressor and the voice clipper come first and
+  hold a hot signal down. In the host model, synthetic speech 20 dB too loud, where
+  the microphone's ADC starts to clip, reads up to +9 dB without the compressor and
+  up to +4 dB with it, the default. So a reading above 0 dB shows that the
+  microphone is hot, not by how much. The line inputs read true up to 0 dB, where
+  their ADC starts to clip.
+- Older versions of this firmware send `0`, on receive too. One that has the level
+  sends `-128` on receive, so a host can tell them apart.
+- The new packet (profile 1) does not carry it: it has no spare byte, and a host
+  drops a packet that is not the size it expects.
+
 ### RDS report
 
 In WFM the firmware decodes RDS, the data signal that broadcast stations send at

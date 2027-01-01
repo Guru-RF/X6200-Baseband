@@ -22,6 +22,7 @@
 #include "sdr_rx.h"
 #include "sdr_squelch.h"
 #include "sdr_spectrum.h"
+#include "sdr_ssb.h"
 
 #define LOG_TAG "app.telemetry"
 
@@ -107,6 +108,34 @@ static void clamp_sample_byte(const float *db, uint8_t *out, size_t bins) {
         }
         out[i] = (uint8_t)v;
     }
+}
+
+/* Peak of the TX signal before CESSB since the last packet. Only the sideband
+ * modulators measure it; -128 in every other mode and on receive. */
+static int8_t tx_audio_level_byte(void) {
+    float db = 0.0f;
+
+    if (!s_tx) {
+        return -128;
+    }
+    switch (App_RadioState_GetTxMode()) {
+    case SDR_MOD_LSB:
+    case SDR_MOD_USB:
+    case SDR_MOD_LSB_D:
+    case SDR_MOD_USB_D:
+        break;
+    default:
+        return -128;
+    }
+    if (!Sdr_SSB_Get_Tx_Level_Db(&db)) {
+        return -128;
+    }
+    if (db < -6.0f) {
+        db = -6.0f;
+    } else if (db > 18.0f) {
+        db = 18.0f;
+    }
+    return (int8_t)lroundf(db * 5.0f);
 }
 
 static void fill_scalars(TelemetryScalars *out) {
@@ -208,6 +237,7 @@ static void fill_flow(void) {
     s_flow.bat_temp = sc.bat_temp;
     s_flow.atu_params = sc.atu_params;
     s_flow.shutdown_count = sc.shutdown_count;
+    s_flow.tx_audio_level = tx_audio_level_byte();
     s_flow.hkey = sc.hkey;
 }
 
