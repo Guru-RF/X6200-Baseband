@@ -1,0 +1,35 @@
+# One-shot test image of the RDS merge. Uses XGF_KEY and never prints it.
+name: pack-rds
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pack-rds.yml
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi ninja-build
+      - run: python3 -m pip install --user pycryptodome
+      - name: build and pack
+        env:
+          XGF_KEY: ${{ secrets.XGF_KEY }}
+        working-directory: firmware/x6200_bb_fw
+        run: |
+          set -euo pipefail
+          umask 077
+          sed -i 's/"1.2.4-rfg10"/"1.2.4-rds-66872f3c"/' Platform/board_config.h
+          grep -q '1.2.4-rds-66872f3c' Platform/board_config.h
+          cmake --preset Release && cmake --build build/Release
+          python3 -c 'import os, pathlib; p=pathlib.Path("/tmp/xgf.key"); p.write_text(os.environ["XGF_KEY"]); p.chmod(0o600)'
+          python3 ../../tools/make_xgf.py --key-file /tmp/xgf.key \
+            build/Release/x6200_bb_fw.bin "$GITHUB_WORKSPACE/rfg10-rds-66872f3c.xgf"
+          rm -f /tmp/xgf.key
+          test -s "$GITHUB_WORKSPACE/rfg10-rds-66872f3c.xgf"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rfg10-rds-66872f3c.xgf
+          path: rfg10-rds-66872f3c.xgf
+          if-no-files-found: error
