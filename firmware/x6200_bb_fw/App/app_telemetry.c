@@ -302,7 +302,7 @@ static void telemetry_meas_task(void) {
     uint32_t avg = (s_tm.n != 0u) ? (s_tm.sum_ms / s_tm.n) : 0u;
     uint32_t min = (s_tm.n != 0u) ? s_tm.min_ms : 0u;
 
-    LOG_INFO("telem gen: calls %u sent %u skip frame %u busy %u, "
+    LOG_DEBUG("telem gen: calls %u sent %u skip frame %u busy %u, "
              "ivl avg %u min %u max %u ms",
              (unsigned)s_tm.calls, (unsigned)s_tm.sent,
              (unsigned)s_tm.skip_framing, (unsigned)s_tm.skip_busy,

@@ -26,6 +26,7 @@
 #include "bsp_gpio.h"
 #include "bsp_log.h"
 #include "bsp_time.h"
+#include "drv_adc_mon.h"
 #include "drv_codec.h"
 #include "drv_fpga.h"
 #include "sdr_agc.h"
@@ -82,6 +83,11 @@ void test_irq_mask_changed(void)
         App_Ptt_ForceRx();
     }
 }
+
+/* The ADC monitor's hardware fault, and the 1 ms guard that watches it in TX. */
+static bool                 adc_fault;
+static BspTimeTimerCallback tx_guard;
+bool Drv_AdcMon_HasFault(void) { return adc_fault; }
 
 /* The rest: a configured radio on 20 m USB, no fault, no audio. */
 #define DOES_NOTHING(name)       void name(void) {}
@@ -175,7 +181,7 @@ int  Bsp_Exti_Register(uint16_t pin, BspExtiHandlerFn fn, void *ctx) { (void)pin
 int  Bsp_Log_Print(BspLogLevel level, const char *tag, const char *fmt, ...)
 { (void)level; (void)tag; (void)fmt; return 0; }
 int  Bsp_Time_StartTimer(BspTimeTimer timer, BspTimeTimerCallback callback, void *ctx)
-{ (void)timer; (void)callback; (void)ctx; return 0; }
+{ (void)ctx; if (timer == BSP_TIME_TIMER_TX_GUARD) { tx_guard = callback; } return 0; }
 GPIO_PinState Bsp_Gpio_Read(BspPin pin) { (void)pin; return GPIO_PIN_RESET; }
 void Bsp_Gpio_Write(BspPin pin, GPIO_PinState state) { (void)pin; (void)state; }
 int  Drv_Codec_SetHPLGain(bool on, int8_t level) { (void)on; (void)level; return 0; }
@@ -314,6 +320,27 @@ int main(void)
         ptt(false);
         expect("next PTT off", false);
     }
+
+    /* An ADC fault in TX: the guard cuts the PA on its own tick, and a PTT that
+     * is still held does not key up again, not even once the fault is gone. */
+    ptt(true);
+    expect("PTT on before the ADC fault", true);
+    adc_fault = true;
+    tx_guard(0);
+    if (pa_pwr || pa_bias || fpga_tx) {
+        failures++;
+        printf("FAIL: ADC fault in TX: the guard left the PA or the FPGA in TX\n");
+    }
+    run(100);
+    expect("ADC fault in TX, PTT held", false);
+    adc_fault = false;
+    run(100);
+    expect("ADC fault over, PTT still held", false);
+    ptt(false);
+    ptt(true);
+    expect("next PTT after an ADC fault", true);
+    ptt(false);
+    expect("last PTT off", false);
 
     if (failures != 0) {
         printf("test_ptt: %d failures\n", failures);

@@ -24,9 +24,10 @@ flowchart TD
 Sensors are read in a periodic housekeeping tick over the I2C buses and the
 microcontroller ADC. When sensor data cannot be read, it is treated as unsafe
 rather than assumed good, so a failed sensor fails safe. Any trip inhibits
-charging, and the relevant trips also cut transmission. A failed ADC monitor
-transfer or a scan stall also inhibits TX immediately and releases only after
-healthy scans resume. Thresholds and their hysteresis (release) values are
+charging, and the relevant trips also cut transmission. A hardware fault in the
+ADC monitor (DMA error, overrun or a stopped DMA stream) also inhibits TX
+immediately, restarts the scan from the first channel, and releases only after
+valid aligned scans resume. Thresholds and their hysteresis (release) values are
 configured in the platform board configuration file; this document describes
 what they control rather than the numbers.
 
@@ -35,8 +36,9 @@ FPGA drive and force the PA supply, bias enable, T/R relays and ACC TRX to the
 safe receive state directly, and the main loop completes the RF-path switch.
 Fault handlers and the HAL error handler force the same safe lines and reset
 the controller. A high-priority guard tick drops the PA if the main loop or
-audio stream stalls while transmitting, and entering the bootloader or powering
-off all use the same safe-line path.
+audio stream stalls or the ADC monitor reports a hardware fault while
+transmitting, and entering the bootloader or powering off all use the same
+safe-line path.
 
 Normal PTT release uses the graceful TX exit; protection trips, force RX,
 power-off, IAP and fault guards keep the immediate safe-line kill and never wait
@@ -144,7 +146,7 @@ started once power-off has been requested.
 | PA over-temperature | Inhibit TX (latched) | Valid reading at/below release |
 | Invalid PA thermistor | Inhibit TX (latched) | Valid reading returns |
 | High VSWR during TX | Force RX + PTT latch | All sources released; ALC clamp recovers |
-| ADC monitor DMA error or scan stall | Inhibit TX (latched) | Healthy scans resume |
+| ADC monitor DMA error, overrun or stopped stream | Inhibit TX (latched), restart scan | Valid aligned scans resume |
 | Hostlink silent while TX / PTT active | Force RX + PTT latch | All sources released |
 | Codec I2S error or block stall | Kill RF and reset | Reset |
 | Bias update during driven TX | Refused, no calibration or DAC change | RX or calibration TX |

@@ -484,7 +484,7 @@ static void stream_stats_task(void) {
                            ? (s_tele_meas.sum_ms / s_tele_meas.n) : 0u;
         uint32_t min = (s_tele_meas.n != 0u) ? s_tele_meas.min_ms : 0u;
 
-        LOG_INFO("telem wire: done %u, ivl avg %u min %u max %u ms",
+        LOG_DEBUG("telem wire: done %u, ivl avg %u min %u max %u ms",
                  (unsigned)s_tele_meas.done, (unsigned)avg, (unsigned)min,
                  (unsigned)s_tele_meas.max_ms);
         s_tele_meas.done    = 0u;

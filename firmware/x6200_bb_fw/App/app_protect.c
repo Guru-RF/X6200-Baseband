@@ -119,6 +119,25 @@ static uint8_t                s_apply_n;
 static uint8_t                s_apply_idx;
 static bool                   s_apply_option_inhibit;
 
+/* ADC DMA diagnostics and TX-interlock state (100 Hz tick). */
+static struct {
+    bool     started;
+    uint32_t cpu_hz;
+    uint32_t scan_cycles;
+    uint32_t cycles_prev;
+    uint32_t scans_prev;
+    uint32_t missed_total;
+    uint32_t missed_logged;
+    uint32_t overruns_logged;
+    uint32_t errors_logged;
+    uint32_t restarts_logged;
+    uint32_t gap_max_cycles;
+    uint32_t log_tick;
+    uint32_t errors_prev_tick;
+    uint32_t overruns_prev_tick;
+    uint32_t restarts_prev_tick;
+} s_adc_diag;
+
 static bool latch_high(bool state, int32_t value, int32_t trip,
                        int32_t release) {
     if (!state) {
@@ -578,71 +597,73 @@ static void service_io(void) {
     }
 }
 
-/* ADC DMA health (100 Hz). The continuous DMA keeps transferring in hardware,
- * so a delayed completion ISR coalesces callbacks instead of losing transfers.
- * Compare completed scans against elapsed CPU cycles to count the scans the
- * monitor missed, and report ADC overruns and DMA errors. Log at most once a
- * second so a persistent fault cannot flood the ring. */
+/* ADC DMA diagnostics (100 Hz). The continuous DMA keeps transferring in
+ * hardware, so missed callbacks and gap peaks measure ISR delay and data
+ * freshness, not hardware failure: a delayed ISR does not shift ranks or cause
+ * overruns. TX inhibit and release use the hardware fault latch and counters
+ * (DMA errors, overruns, restarts) plus scan progress. The log is rate-limited
+ * so a persistent fault cannot flood the ring. */
 static void adc_dma_diagnostics(void) {
-    static bool     started;
-    static uint32_t cpu_hz;
-    static uint32_t scan_cycles;
-    static uint32_t cycles_prev;
-    static uint32_t scans_prev;
-    static uint32_t missed_total;
-    static uint32_t missed_logged;
-    static uint32_t overruns_logged;
-    static uint32_t errors_logged;
-    static uint32_t gap_max_cycles;
-    static uint32_t log_tick;
-    static uint32_t errors_prev_tick;
     DrvAdcMonStats st;
-    uint32_t now;
-    uint32_t elapsed;
-    uint32_t expected;
-    uint32_t scans;
-    bool     stalled;
-    bool     gap_bad;
+    uint32_t       now;
+    uint32_t       elapsed;
+    uint32_t       expected = 0u;
+    uint32_t       scans = 0u;
+    uint32_t       scans_delta = 0u;
+    bool           stalled = false;
+    bool           gap_bad = false;
+    bool           first = !s_adc_diag.started;
 
     Drv_AdcMon_TakeStats(&st);
     now = Bsp_Time_GetCycles();
-    if (!started) {
-        started = true;
-        cpu_hz = Bsp_Time_GetCpuHz();
-        scan_cycles =
-            (uint32_t)(((uint64_t)cpu_hz * DRV_ADC_MON_SCAN_PERIOD_US) / 1000000u);
-        cycles_prev = now;
-        scans_prev = st.scans;
-        errors_prev_tick = st.dma_errors;
-        return;
+    if (first) {
+        s_adc_diag.started = true;
+        s_adc_diag.cpu_hz = Bsp_Time_GetCpuHz();
+        s_adc_diag.scan_cycles = (uint32_t)(
+            ((uint64_t)s_adc_diag.cpu_hz * DRV_ADC_MON_SCAN_PERIOD_US) /
+            1000000u);
+        s_adc_diag.cycles_prev = now;
+        s_adc_diag.scans_prev = st.scans;
+        s_adc_diag.errors_prev_tick = st.dma_errors;
+        s_adc_diag.overruns_prev_tick = st.overruns;
+        s_adc_diag.restarts_prev_tick = st.restarts;
+    } else {
+        elapsed = now - s_adc_diag.cycles_prev;
+        scans = st.scans - s_adc_diag.scans_prev;
+        scans_delta = scans;
+        s_adc_diag.cycles_prev = now;
+        s_adc_diag.scans_prev = st.scans;
+
+        expected = (uint32_t)(((uint64_t)elapsed +
+                               s_adc_diag.scan_cycles / 2u) /
+                              s_adc_diag.scan_cycles);
+        if (expected > scans) {
+            s_adc_diag.missed_total += expected - scans;
+        }
+        if (st.max_gap_cycles > s_adc_diag.gap_max_cycles) {
+            s_adc_diag.gap_max_cycles = st.max_gap_cycles;
+        }
+        stalled = scans == 0u;
+        /* A gap wide enough to swallow a further completion event means the
+         * DMA completion ISR was held. */
+        gap_bad = s_adc_diag.gap_max_cycles >
+                  (s_adc_diag.scan_cycles + s_adc_diag.scan_cycles / 2u);
     }
 
-    elapsed = now - cycles_prev;
-    scans = st.scans - scans_prev;
-    cycles_prev = now;
-    scans_prev = st.scans;
-
-    expected = (uint32_t)(((uint64_t)elapsed + scan_cycles / 2u) / scan_cycles);
-    if (expected > scans) {
-        missed_total += expected - scans;
-    }
-    if (st.max_gap_cycles > gap_max_cycles) {
-        gap_max_cycles = st.max_gap_cycles;
-    }
-    stalled = scans == 0u;
-    /* One scan is ~156 us. A gap over 1.5x that means the DMA completion ISR
-     * was held long enough to swallow at least one further completion event. */
-    gap_bad = gap_max_cycles > (scan_cycles + scan_cycles / 2u);
-
-    /* Short TX interlock: any new DMA error or a scan gap over a few ms cuts TX
-     * at once, much earlier than the 0.5 s snapshot check; release waits for
-     * 100 ms of healthy ticks. */
+    /* Short TX interlock: the hardware fault latch or any new DMA error,
+     * overrun or restart cuts TX at once; release waits for a run of healthy
+     * ticks with scan progress. */
     {
-        bool dma_err_new = st.dma_errors != errors_prev_tick;
-        bool scan_bad = stalled || (expected >= 4u && scans * 2u < expected);
+        bool hw_fault = Drv_AdcMon_HasFault() ||
+                        st.dma_errors != s_adc_diag.errors_prev_tick ||
+                        st.overruns != s_adc_diag.overruns_prev_tick ||
+                        st.restarts != s_adc_diag.restarts_prev_tick;
+        bool healthy = !first && !Drv_AdcMon_HasFault() && scans_delta != 0u;
 
-        errors_prev_tick = st.dma_errors;
-        if (dma_err_new || scan_bad) {
+        s_adc_diag.errors_prev_tick = st.dma_errors;
+        s_adc_diag.overruns_prev_tick = st.overruns;
+        s_adc_diag.restarts_prev_tick = st.restarts;
+        if (hw_fault) {
             s_adc_ok_ticks = 0u;
             if (!s_adc_tx_inhibit) {
                 s_adc_tx_inhibit = true;
@@ -650,7 +671,9 @@ static void adc_dma_diagnostics(void) {
                 App_Ptt_ForceRx();
             }
         } else if (s_adc_tx_inhibit) {
-            if (s_adc_ok_ticks < 10u) {
+            if (!healthy) {
+                s_adc_ok_ticks = 0u;
+            } else if (s_adc_ok_ticks < 10u) {
                 s_adc_ok_ticks++;
             }
             if (s_adc_ok_ticks >= 10u) {
@@ -660,29 +683,37 @@ static void adc_dma_diagnostics(void) {
         }
     }
 
-    if ((s_tick - log_tick) < 100u) {
+    if (first) {
+        return;
+    }
+    if ((s_tick - s_adc_diag.log_tick) < 100u) {
         return;
     }
     {
-        uint32_t d_ovr  = st.overruns - overruns_logged;
-        uint32_t d_err  = st.dma_errors - errors_logged;
-        uint32_t d_miss = missed_total - missed_logged;
+        uint32_t d_ovr  = st.overruns - s_adc_diag.overruns_logged;
+        uint32_t d_err  = st.dma_errors - s_adc_diag.errors_logged;
+        uint32_t d_rst  = st.restarts - s_adc_diag.restarts_logged;
+        uint32_t d_miss = s_adc_diag.missed_total - s_adc_diag.missed_logged;
 
-        if (d_ovr != 0u || d_err != 0u || d_miss > 64u || gap_bad || stalled) {
-            uint32_t gap_us =
-                (uint32_t)(((uint64_t)gap_max_cycles * 1000000u) / cpu_hz);
-            LOG_WARN("adc dma: ovr +%u miss %u err +%u gap %u us%s",
+        if (d_ovr != 0u || d_err != 0u || d_rst != 0u || d_miss > 64u ||
+            gap_bad || stalled) {
+            uint32_t gap_us = (uint32_t)(
+                ((uint64_t)s_adc_diag.gap_max_cycles * 1000000u) /
+                s_adc_diag.cpu_hz);
+            LOG_WARN("adc dma: ovr +%u miss %u err +%u restart +%u gap %u us%s",
                      (unsigned)d_ovr, (unsigned)d_miss, (unsigned)d_err,
-                     (unsigned)gap_us, stalled ? ", stalled" : "");
-            overruns_logged = st.overruns;
-            errors_logged = st.dma_errors;
+                     (unsigned)d_rst, (unsigned)gap_us,
+                     stalled ? ", stalled" : "");
+            s_adc_diag.overruns_logged = st.overruns;
+            s_adc_diag.errors_logged = st.dma_errors;
+            s_adc_diag.restarts_logged = st.restarts;
         }
-        missed_logged = missed_total;
+        s_adc_diag.missed_logged = s_adc_diag.missed_total;
 
         /* Report the peak of one logging interval, not a stale maximum. */
-        gap_max_cycles = 0u;
+        s_adc_diag.gap_max_cycles = 0u;
     }
-    log_tick = s_tick;
+    s_adc_diag.log_tick = s_tick;
 }
 
 static const char *flag_name(uint32_t mask) {
@@ -876,6 +907,7 @@ static void protect_tick(void *ctx) {
         App_Power_Tick();
         return;
     }
+    Drv_AdcMon_Service();
     s_tick++;
     if ((s_tick % BOARD_PROTECT_SAMPLE_DIV) == 0u) {
         s_sample_pending = true;
@@ -906,7 +938,7 @@ void App_Protect_GetSnapshot(AppProtectSnapshot *out) {
 }
 
 bool App_Protect_IsTxInhibited(void) {
-    return s_pa_tx_inhibit || s_adc_tx_inhibit;
+    return s_pa_tx_inhibit || s_adc_tx_inhibit || Drv_AdcMon_HasFault();
 }
 
 bool App_Protect_IsBattWarning(void) {

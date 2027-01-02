@@ -20,6 +20,7 @@
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_board.h"
+#include "drv_adc_mon.h"
 #include "drv_codec.h"
 
 #include "arm_math.h"
@@ -79,8 +80,9 @@ static uint32_t s_tx_settle_until_ms;
 static volatile uint32_t s_tx_mute_until_ms;
 static volatile bool     s_tx_mute_hold;
 
-/* TX stall guard: TIM7 watches main-loop and audio-block heartbeats and drops
- * the PA if either stops in TX. Emergency RX is then completed in main loop. */
+/* TX stall guard: TIM7 watches main-loop and audio-block heartbeats and the
+ * ADC fault latch, and drops the PA if any of them trips in TX. Emergency RX is
+ * then completed in main loop. */
 #define APP_RADIO_TX_GUARD_TIMEOUT_MS 150u
 
 /* Graceful TX exit timing. The ramp length is tune on hardware; the transport
@@ -1155,6 +1157,14 @@ static void tx_guard_tick(void *ctx) {
         return;
     }
     if (s_tx_guard_tripped) {
+        return;
+    }
+    if (Drv_AdcMon_HasFault()) {
+        s_tx_guard_tripped = true;
+        LOG_WARN("adc fault, pa off");
+        Bsp_Board_RfKill();
+        Drv_Fpga_SetTxActive(0);
+        App_Ptt_ForceRx();
         return;
     }
     now = Bsp_Time_GetCycles();
