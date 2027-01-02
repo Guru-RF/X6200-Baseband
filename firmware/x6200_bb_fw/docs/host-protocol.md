@@ -254,9 +254,9 @@ previous packet. The level is a signed byte.
   default. Each dB of that setting brings this point down by one. LSB-D and USB-D
   have no CESSB: there the ALC limits a signal above 0 dB.
 - On the microphone and `TXIN` the compressor and the voice clipper come first and
-  hold a hot signal down. In the host model, synthetic speech 20 dB too loud, where
-  the microphone's ADC starts to clip, reads up to +9 dB without the compressor and
-  up to +4 dB with it, the default. So a reading above 0 dB shows that the
+  hold a hot signal down. In the host model, synthetic speech that just reaches the
+  full scale of the microphone's ADC reads up to +7.5 dB without the compressor and
+  up to +5 dB with it, the default. So a reading above 0 dB shows that the
   microphone is hot, not by how much. The line inputs read true up to 0 dB, where
   their ADC starts to clip.
 - Older firmware without the meter sends `0` at `0x216` in the OEM packet,

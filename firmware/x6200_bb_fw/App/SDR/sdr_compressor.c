@@ -19,21 +19,21 @@
 #define SDR_COMPRESSOR_CROSSOVER_HZ        900.0f
 #define SDR_COMPRESSOR_CROSSOVER_STAGES    2u
 
-#define SDR_COMPRESSOR_UNITY_DB            (-10.0f)
+#define SDR_COMPRESSOR_UNITY_DB            (-8.0f)
 #define SDR_COMPRESSOR_KNEE_WIDTH_DB       6.0f
 #define SDR_COMPRESSOR_RATIO_GATE          0.33f
 #define SDR_COMPRESSOR_INV_RATIO_GATE      (1.0f / SDR_COMPRESSOR_RATIO_GATE)
 #define SDR_COMPRESSOR_MAX_GATE_SUPPRESSION_DB 40.0f
 #define SDR_COMPRESSOR_THRESHOLD_MARGIN_DB 3.0f
 
-#define SDR_COMPRESSOR_TH_LOW_DEFAULT_DB   (-37.0f)
-#define SDR_COMPRESSOR_TH_HIGH_DEFAULT_DB  (-42.0f)
+#define SDR_COMPRESSOR_TH_LOW_DEFAULT_DB   (-46.0f)
+#define SDR_COMPRESSOR_TH_HIGH_DEFAULT_DB  (-51.0f)
 #define SDR_COMPRESSOR_RATIO_DEFAULT       4u
 
 #define SDR_COMPRESSOR_ATT_LOW_MS          15.0f
 #define SDR_COMPRESSOR_RELEASE_LOW_MS      200.0f
 #define SDR_COMPRESSOR_ATT_HIGH_MS         2.0f
-#define SDR_COMPRESSOR_RELEASE_HIGH_MS     30.0f
+#define SDR_COMPRESSOR_RELEASE_HIGH_MS     60.0f
 
 #define SDR_COMPRESSOR_TH_OFFSET_LOW_DB    18.0f
 #define SDR_COMPRESSOR_TH_OFFSET_HIGH_DB   12.0f
@@ -45,11 +45,12 @@
 #define SDR_COMPRESSOR_NOISE_TRACK_DB_S    0.5f
 /* How far the tracker may move a threshold from its default. The rise limit
  * keeps a steady -20 dBFS tone from fading by more than 6 dB, the fall limit
- * bounds the makeup gain. */
+ * bounds the makeup gain: it stops the thresholds at -67 and -72 dB. Lower
+ * defaults need a smaller fall limit, or quiet TXIN audio is turned up more. */
 #define SDR_COMPRESSOR_TH_RISE_MAX_DB      6.0f
-#define SDR_COMPRESSOR_TH_FALL_MAX_DB      30.0f
+#define SDR_COMPRESSOR_TH_FALL_MAX_DB      21.0f
 /* A band this quiet, about one int16 step, is digital silence or dither on
- * TXIN. The codec's own noise is above it once the mic preamp adds 20 dB. */
+ * TXIN. The codec's own noise is above it once the mic preamp adds 9.5 dB. */
 #define SDR_COMPRESSOR_SILENCE_DB          (-90.0f)
 
 typedef struct {
@@ -587,7 +588,7 @@ void Sdr_Compressor_Init(void)
               SDR_COMPRESSOR_TH_HIGH_DEFAULT_DB,
               SDR_COMPRESSOR_TH_OFFSET_HIGH_DB,
               SDR_COMPRESSOR_ATT_HIGH_MS, SDR_COMPRESSOR_RELEASE_HIGH_MS,
-              fall_step, track_step, -5.0f);
+              fall_step, track_step, -6.0f);
 
     c->enabled = true;
     reset();
