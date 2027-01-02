@@ -750,9 +750,10 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         s_mic_audio[i] = (float)in_audio_buf[2 * i] * left_in_k;
     }
 
-    /* Microphone EQ applies to both microphone branches: transmit and voice
-     * recording. The USB and host inputs bypass it. */
-    if (mic_active) {
+    /* Microphone EQ for the receive-side microphone branches: voice recording
+     * and the host MIC tap. In transmit it runs after the compressor in
+     * Sdr_Tx_Process. The USB and host inputs bypass it. */
+    if (mic_active && s_radio_mode != APP_RADIO_MODE_TX) {
         if (s_applied_mic == (uint8_t)APP_RADIO_MIC_HANDLE) {
             // App_MicPre_Process(s_mic_audio, n_samples);
         }

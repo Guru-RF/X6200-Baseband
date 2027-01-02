@@ -9,13 +9,13 @@ scanning.
 
 ```mermaid
 flowchart LR
-    MIC["Microphone<br/>audio codec"] --> MICAF["Mic conditioning<br/>+ five-band equalizer"]
+    MIC["Microphone<br/>audio codec"] --> MICAF["Mic conditioning"]
     MICAF --> SELECT["TX audio input select"]
     USB["USB line-in<br/>audio codec"] --> SELECT
     HOST["Host line-in<br/>audio codec"] --> SELECT
     SELECT --> VOICE{"Microphone input?"}
     VOICE -->|yes| ROT["Phase rotator"]
-    ROT --> COMP["Compressor + voice clipper"]
+    ROT --> COMP["Compressor → five-band equalizer<br/>+ voice clipper"]
     VOICE -->|no| AF["TX audio filter<br/>+ resampling"]
     COMP --> AF
     AF --> MOD["Modulator<br/>per mode"]
@@ -77,22 +77,25 @@ the microphone input; the host and USB line-ins bypass them.
 When the optional host audio stream is enabled (see
 [custom-audio-protocol.md](custom-audio-protocol.md)), a host `TXIN` frame
 replaces the modulator audio for any source that carries it, and the microphone
-is carried to the host as a `MIC` frame after its equalizer but before the
-transmit preamp and compressor.
+is carried to the host as a `MIC` frame before the transmit preamp and
+compressor. In transmit the `MIC` frame is raw; on receive (voice recording) it
+includes the microphone equalizer.
 
 ## Microphone equalizer
 
-The microphone path has a five-band peaking equalizer. It runs after the fixed
-microphone conditioning and applies only when the microphone is the selected
-input. Host line-in, USB line-in, digital modes and CW/CWR are left untouched.
-The profile is off or flat by default; the host supplies the per-band gains and
-the enable flag.
+The microphone transmit path has a five-band peaking equalizer. It runs after
+the two-band compressor/expander and before the voice soft clipper, so the tone
+is shaped after level control and the clipper limits the resulting peaks. Host
+line-in, USB line-in, digital modes and CW/CWR are left untouched. On the
+receive side the same profile shapes the microphone for voice recording and the
+host `MIC` tap. The profile is off or flat by default; the host supplies the
+per-band gains and the enable flag.
 
 ## Microphone phase rotation and compression
 
 The microphone input first passes through a fixed all-pass phase rotator, then
-a two-band voice compressor/expander and a voice soft clipper before
-modulation. The rotator shifts the phase across the voice band so the waveform
+a two-band voice compressor/expander, the five-band microphone equalizer and a
+voice soft clipper before modulation. The rotator shifts the phase across the voice band so the waveform
 peaks become more symmetric around DC before compression. The compressor
 splits the signal at a fixed crossover, raises the average loudness of voice
 for a given peak level, and expands quiet passages so background noise is
@@ -104,8 +107,8 @@ tone at -20 dBFS or louder within 6 dB of its level; it may fall at most 30 dB
 below. During digital silence, such as a pause in the host's `TXIN` stream, it
 returns to the default. The host can enable or disable the compressor and select
 the compression ratio. Host and USB line-in audio bypass the rotator, the
-compressor and the voice clipper; `TXIN` passes through them in every mode, `-D`
-modes included. The AM/SAM path still applies its own asymmetric modulator
+compressor, the microphone equalizer and the voice clipper; `TXIN` passes
+through them in every mode, `-D` modes included. The AM/SAM path still applies its own asymmetric modulator
 clipper.
 
 ## Controlled-envelope SSB (CESSB)

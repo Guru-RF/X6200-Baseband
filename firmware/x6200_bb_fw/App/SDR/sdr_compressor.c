@@ -19,7 +19,7 @@
 #define SDR_COMPRESSOR_CROSSOVER_HZ        900.0f
 #define SDR_COMPRESSOR_CROSSOVER_STAGES    2u
 
-#define SDR_COMPRESSOR_UNITY_DB            (-13.0f)
+#define SDR_COMPRESSOR_UNITY_DB            (-10.0f)
 #define SDR_COMPRESSOR_KNEE_WIDTH_DB       6.0f
 #define SDR_COMPRESSOR_RATIO_GATE          0.33f
 #define SDR_COMPRESSOR_INV_RATIO_GATE      (1.0f / SDR_COMPRESSOR_RATIO_GATE)
@@ -28,8 +28,7 @@
 
 #define SDR_COMPRESSOR_TH_LOW_DEFAULT_DB   (-37.0f)
 #define SDR_COMPRESSOR_TH_HIGH_DEFAULT_DB  (-42.0f)
-#define SDR_COMPRESSOR_RATIO_DEFAULT       4.0f
-#define SDR_COMPRESSOR_RATIO_HIGH_SCALE    1.5f
+#define SDR_COMPRESSOR_RATIO_DEFAULT       4u
 
 #define SDR_COMPRESSOR_ATT_LOW_MS          15.0f
 #define SDR_COMPRESSOR_RELEASE_LOW_MS      200.0f
@@ -77,6 +76,7 @@ typedef struct {
     float threshold_db;
     float knee_db;
     float makeup;
+    float makeup_offset;
     float th_low;
     float th_high;
     float x1;
@@ -110,6 +110,19 @@ typedef struct {
     SdrCompressorBand high;
     bool              enabled;
 } SdrCompressor;
+
+typedef struct {
+    uint8_t low;
+    uint8_t high;
+} SdrCompressorRatioPreset;
+
+static const SdrCompressorRatioPreset s_ratio_presets[] = {
+    {  2u,  4u },
+    {  4u,  8u },
+    {  6u, 10u },
+    {  8u, 12u },
+    { 10u, 12u },
+};
 
 static SdrCompressor s_comp;
 static AppRadioMode s_radio_mode = APP_RADIO_MODE_OFF;
@@ -145,13 +158,20 @@ static float band_curve_at(const SdrCompressorBand *b, float x, float t)
     return t + (x - t) * inv_ratio;
 }
 
+static float band_makeup(const SdrCompressorBand *b, float t)
+{
+    return (SDR_COMPRESSOR_UNITY_DB - t) * (1.0f - 1.0f / b->ratio) +
+           b->makeup_offset;
+}
+
 static float band_solve_knee(const SdrCompressorBand *b, float p)
 {
     float inv_ratio = 1.0f / b->ratio;
     float denom     = inv_ratio - SDR_COMPRESSOR_INV_RATIO_GATE;
     float bcoef     = 1.0f - inv_ratio;
     float t         = (p * (1.0f - SDR_COMPRESSOR_INV_RATIO_GATE) -
-                       SDR_COMPRESSOR_UNITY_DB * bcoef) / denom;
+                       SDR_COMPRESSOR_UNITY_DB * bcoef -
+                       b->makeup_offset) / denom;
     float th_low    = t - SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
 
     /* The closed form assumes the unity crossing is on the expander branch;
@@ -164,8 +184,7 @@ static float band_solve_knee(const SdrCompressorBand *b, float p)
     float hi = 0.0f;
     for (uint32_t i = 0u; i < 32u; i++) {
         float mid = 0.5f * (lo + hi);
-        float err = band_curve_at(b, p, mid) +
-                    (SDR_COMPRESSOR_UNITY_DB - mid) * (1.0f - inv_ratio) - p;
+        float err = band_curve_at(b, p, mid) + band_makeup(b, mid) - p;
         if (err > 0.0f) {
             lo = mid;
         } else {
@@ -188,7 +207,7 @@ static void band_set_threshold(SdrCompressorBand *b, float db)
     t         = band_solve_knee(b, b->threshold_db);
 
     b->knee_db = t;
-    b->makeup  = (SDR_COMPRESSOR_UNITY_DB - t) * (1.0f - inv_ratio);
+    b->makeup  = band_makeup(b, t);
     b->th_low  = t - SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
     b->th_high = t + SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
 
@@ -453,9 +472,10 @@ static void reset(void)
 
 static void band_init(SdrCompressorBand *b, float ratio, float th_default,
                       float th_offset, float att_ms, float rel_ms,
-                      float fall_step, float track_step)
+                      float fall_step, float track_step, float makeup_db)
 {
     b->ratio         = MAX(ratio, 1.0f);
+    b->makeup_offset = makeup_db;
     b->th_offset     = th_offset;
     b->th_default    = th_default;
     b->attack_alpha  = 1.0f - expf(-1000.0f /
@@ -465,6 +485,26 @@ static void band_init(SdrCompressorBand *b, float ratio, float th_default,
     b->fall_step     = fall_step;
     b->track_step    = track_step;
     band_set_threshold(b, th_default);
+}
+
+static void ratio_map(uint8_t ratio, float *low, float *high)
+{
+    const SdrCompressorRatioPreset *best = &s_ratio_presets[0];
+    uint32_t best_diff = 0xFFFFFFFFu;
+
+    for (uint32_t i = 0u;
+         i < sizeof(s_ratio_presets) / sizeof(s_ratio_presets[0]); i++) {
+        const SdrCompressorRatioPreset *p = &s_ratio_presets[i];
+        uint32_t diff = (ratio > p->low) ? (uint32_t)(ratio - p->low)
+                                         : (uint32_t)(p->low - ratio);
+
+        if (diff < best_diff) {
+            best_diff = diff;
+            best      = p;
+        }
+    }
+    *low  = (float)best->low;
+    *high = (float)best->high;
 }
 
 /* Events subscriptions */
@@ -487,20 +527,22 @@ void Sdr_Compressor_Init(void)
                    (float)SDR_COMPRESSOR_WINDOW / (float)SDR_COMPRESSOR_FS;
     float fall_step  = SDR_COMPRESSOR_NOISE_FALL_DB_S * period;
     float track_step = SDR_COMPRESSOR_NOISE_TRACK_DB_S * period;
+    float low_ratio;
+    float high_ratio;
 
+    ratio_map(SDR_COMPRESSOR_RATIO_DEFAULT, &low_ratio, &high_ratio);
     crossover_design();
 
-    band_init(&c->low, SDR_COMPRESSOR_RATIO_DEFAULT,
+    band_init(&c->low, low_ratio,
               SDR_COMPRESSOR_TH_LOW_DEFAULT_DB,
               SDR_COMPRESSOR_TH_OFFSET_LOW_DB,
               SDR_COMPRESSOR_ATT_LOW_MS, SDR_COMPRESSOR_RELEASE_LOW_MS,
-              fall_step, track_step);
-    band_init(&c->high, SDR_COMPRESSOR_RATIO_DEFAULT *
-                        SDR_COMPRESSOR_RATIO_HIGH_SCALE,
+              fall_step, track_step, 0.0f);
+    band_init(&c->high, high_ratio,
               SDR_COMPRESSOR_TH_HIGH_DEFAULT_DB,
               SDR_COMPRESSOR_TH_OFFSET_HIGH_DB,
               SDR_COMPRESSOR_ATT_HIGH_MS, SDR_COMPRESSOR_RELEASE_HIGH_MS,
-              fall_step, track_step);
+              fall_step, track_step, -5.0f);
 
     c->enabled = true;
     reset();
@@ -513,12 +555,13 @@ void Sdr_Compressor_Init(void)
 void Sdr_Compressor_SetRatio(uint8_t ratio)
 {
     uint32_t key;
-    float    r;
+    float    low_ratio;
+    float    high_ratio;
 
     key = Bsp_Irq_SaveLow();
-    r   = MAX((float)ratio, 1.0f);
-    s_comp.low.ratio  = r;
-    s_comp.high.ratio = r * SDR_COMPRESSOR_RATIO_HIGH_SCALE;
+    ratio_map(ratio, &low_ratio, &high_ratio);
+    s_comp.low.ratio  = low_ratio;
+    s_comp.high.ratio = high_ratio;
     band_set_threshold(&s_comp.low, s_comp.low.threshold_db);
     band_set_threshold(&s_comp.high, s_comp.high.threshold_db);
     Bsp_Irq_RestoreLow(key);

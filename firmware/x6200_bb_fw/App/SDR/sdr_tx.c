@@ -10,6 +10,7 @@
 #include "bsp_irq.h"
 #include "app_event.h"
 #include "drv_codec.h"
+#include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_iir.h"
 #include "sdr_resample.h"
@@ -91,6 +92,7 @@ static struct {
 
 static struct {
     bool reset_bpf;
+    bool reset_mic_eq;
     bool filter_switch;
 } s_pending;
 
@@ -142,12 +144,17 @@ static void reset_bpf(void) {
 
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
+    bool mode_changed = evt->mode != s_state.radio_mode;
+    uint32_t key = Bsp_Irq_SaveLow();
+
     if (evt->mode == APP_RADIO_MODE_RX) {
         // Leaving TX
-        uint32_t key = Bsp_Irq_SaveLow();
         s_pending.reset_bpf = true;
-        Bsp_Irq_RestoreLow(key);
     }
+    if (mode_changed) {
+        s_pending.reset_mic_eq = true;
+    }
+    Bsp_Irq_RestoreLow(key);
     s_state.radio_mode = evt->mode;
 }
 
@@ -254,6 +261,10 @@ static void apply_pending(void) {
         s_pending.reset_bpf = false;
         reset_bpf();
     }
+    if (s_pending.reset_mic_eq) {
+        s_pending.reset_mic_eq = false;
+        Sdr_AudioEq_Reset(SDR_AUDIO_EQ_MIC);
+    }
 }
 
 void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
@@ -288,7 +299,9 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
             arm_biquad_cascade_df1_f32(&s_lpf1_inst, s_audio_bpf, s_audio_bpf, n);
             Sdr_PhaseRotator_Process(s_audio_bpf, n);
             Sdr_Compressor_Process(s_audio_bpf, n);
-            /* Monitor the compressed audio before the voice clipper */
+            Sdr_AudioEq_Process(SDR_AUDIO_EQ_MIC, s_audio_bpf, n);
+            /* Monitor the compressed and equalized audio before the voice
+             * clipper */
             arm_copy_f32(s_audio_bpf, monitor, n);
             Sdr_SoftClipper_Process(&s_clipper_voice_cfg, s_audio_bpf,
                                     s_audio_bpf, n);
