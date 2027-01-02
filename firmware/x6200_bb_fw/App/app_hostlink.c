@@ -415,7 +415,6 @@ static void hostlink_run_host_cmd(uint16_t cmd) {
     case HOSTLINK_CMD_IAP:
         LOG_INFO("host cmd 0x800A (IAP)");
         App_Radio_EmergencyTxOff();
-        Bsp_Time_DelayMs(100);
         Bsp_Boot_EnterIap();
         break;
     default:

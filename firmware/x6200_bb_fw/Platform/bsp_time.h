@@ -20,6 +20,12 @@ typedef void (*BspTimeTimerCallback)(void *ctx);
 int      Bsp_Time_StartTimer(BspTimeTimer timer, BspTimeTimerCallback callback,
                              void *ctx);
 
+/*
+ * Irreversible power-off/hand-off path only: all timer callbacks are dropped
+ * and their ticks stop. SysTick is left alone for the delays that follow.
+ */
+void     Bsp_Time_StopAll(void);
+
 uint32_t Bsp_Time_GetMs(void);
 void     Bsp_Time_DelayMs(uint32_t ms);
 
