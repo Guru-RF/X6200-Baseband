@@ -33,6 +33,7 @@
 #include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_cw.h"
+#include "sdr_cw_decoder.h"
 #include "sdr_limiter.h"
 #include "sdr_nb.h"
 #include "sdr_nbfm.h"
@@ -1472,6 +1473,7 @@ int App_Radio_Init(void) {
     Sdr_Resample_Init();
     Sdr_SSB_Init();
     Sdr_CW_Init();
+    Sdr_CwDecoder_Init();
     Sdr_Limiter_Init();
     Sdr_AM_Init();
     Sdr_NBFM_Init();

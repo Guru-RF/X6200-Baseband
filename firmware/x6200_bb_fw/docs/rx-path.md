@@ -22,6 +22,8 @@ flowchart LR
     WFMAF --> SQ
     DEMOD --> RDS["WFM: RDS decoder<br/>clock time, station name"]
     RDS --> LINK["Host link"]
+    DEC --> CWDEC["CW/CWR: Morse decoder<br/>text, speed"]
+    CWDEC --> LINK
     DEMOD --> SM["Signal strength<br/>(S-meter)"]
     RING --> SPEC["Spectrum FFT<br/>512 / 1024 bins"]
     SPEC --> TEL["Host telemetry<br/>waterfall"]
@@ -71,6 +73,12 @@ takes the phase from the FM demodulator, before the audio filters remove the
 57 kHz subcarrier, and leaves the sound as it is. It runs when the FPGA delivers
 192 kHz (`fftdec` 1 and higher) and rests at 384 kHz, where the firmware does the
 first decimation itself and spare processor time for a decoder is not proven.
+
+In CW and CWR the firmware also decodes Morse and reports the text and the speed to
+the host (see [host-protocol.md](host-protocol.md#cw-decoder)). The decoder takes
+the 12 kHz I/Q in front of the demodulator, so the sidetone pitch, the AGC and the
+volume do not touch it. The audio interrupt only brings the signal down to 1.5 kHz
+and queues it; the decoding runs in the main loop.
 
 ## Audio processing chain
 

@@ -29,6 +29,7 @@
 #include "sdr_agc.h"
 #include "sdr_audio_eq.h"
 #include "sdr_compressor.h"
+#include "sdr_cw_decoder.h"
 #include "sdr_nb.h"
 #include "sdr_notch.h"
 #include "sdr_nr.h"
@@ -128,6 +129,7 @@ typedef enum {
     HOSTLINK_CMD_IDX_CMPLEVEL_CMPE = 25u,
     HOSTLINK_CMD_IDX_MONI_FFTDEC_FFTZOOMCW = 29u,
     HOSTLINK_CMD_IDX_RXFILTER = 30u,
+    HOSTLINK_CMD_IDX_CW_DEC = 32u,
     HOSTLINK_CMD_IDX_KS_KM_KIMB_CWTONE_CWVOL_CWTRAIN = 33u,
     HOSTLINK_CMD_IDX_QSKTIME_KR = 34u,
     HOSTLINK_CMD_IDX_RXEQ       = 35u,
@@ -199,16 +201,17 @@ static void build_base_info(void) {
 
 /* --- transport callbacks (ISR context) ---------------------------------- */
 
-/* The CW text and WPM registers are not decoded yet; answer zeros with the
- * requested length clamped to the region. */
-static size_t hostlink_read_zero_region(uint16_t reg, uint16_t start,
-                                        uint16_t end, uint8_t *dst,
-                                        size_t cap) {
-    size_t n = (size_t)(end - start) + 1u - (size_t)(reg - start);
+static size_t hostlink_read_cw_wpm(uint16_t reg, uint8_t *dst, size_t cap) {
+    uint32_t wpm = Sdr_CwDecoder_GetWpm();
+    size_t   off = (size_t)(reg - HOSTLINK_CW_WPM_ADDR);
+    size_t   n = 4u - off;
+
     if (n > cap) {
         n = cap;
     }
-    memset(dst, 0, n);
+    for (size_t i = 0u; i < n; i++) {
+        dst[i] = (uint8_t)(wpm >> (8u * (off + i)));
+    }
     return n;
 }
 
@@ -254,13 +257,17 @@ static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
     }
 
     if (reg >= HOSTLINK_CW_TEXT_ADDR && reg <= HOSTLINK_CW_TEXT_END) {
-        return hostlink_read_zero_region(reg, HOSTLINK_CW_TEXT_ADDR,
-                                         HOSTLINK_CW_TEXT_END, dst, cap);
+        size_t n = (size_t)(HOSTLINK_CW_TEXT_END - reg) + 1u;
+
+        if (n > cap) {
+            n = cap;
+        }
+        return Sdr_CwDecoder_ReadText(
+            (uint16_t)(reg - HOSTLINK_CW_TEXT_ADDR), dst, n);
     }
 
     if (reg >= HOSTLINK_CW_WPM_ADDR && reg <= HOSTLINK_CW_WPM_END) {
-        return hostlink_read_zero_region(reg, HOSTLINK_CW_WPM_ADDR,
-                                         HOSTLINK_CW_WPM_END, dst, cap);
+        return hostlink_read_cw_wpm(reg, dst, cap);
     }
 
     /* Unused regions: the client does not read them, answer zeros. */
@@ -749,6 +756,16 @@ static void cmd_cmplevel_cmpe(uint32_t value) {
     Sdr_Compressor_Enable(cmpe);
 }
 
+static void cmd_cw_dec(uint32_t value) {
+    uint8_t threshold = (uint8_t)(value & HOSTLINK_LOW_BYTE_MASK);
+    bool    enabled   = (value & 0x00000100u) != 0u;
+
+    if (threshold > APP_RADIO_STATE_CW_DEC_THRESH_MAX) {
+        threshold = APP_RADIO_STATE_CW_DEC_THRESH_MAX;
+    }
+    App_RadioState_SetCwDecoder(enabled, threshold);
+}
+
 static void cmd_ks_km_kimb_cwtone_cwvol_cwtrain(uint32_t value) {
     /* ks [7:0] key speed (WPM, clamped 5..50), km [9:8] key mode,
      * kimb [11:10] paddle mode (0=iambic A, 1=iambic B, 2=ultimatic),
@@ -871,6 +888,7 @@ static void (*const s_cmd_handlers[HOSTLINK_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_CMD_IDX_CMPLEVEL_CMPE] = cmd_cmplevel_cmpe,
     [HOSTLINK_CMD_IDX_MONI_FFTDEC_FFTZOOMCW] = cmd_moni_fftdec,
     [HOSTLINK_CMD_IDX_RXFILTER] = cmd_rxfilter,
+    [HOSTLINK_CMD_IDX_CW_DEC] = cmd_cw_dec,
     [HOSTLINK_CMD_IDX_KS_KM_KIMB_CWTONE_CWVOL_CWTRAIN] =
         cmd_ks_km_kimb_cwtone_cwvol_cwtrain,
     [HOSTLINK_CMD_IDX_QSKTIME_KR] = cmd_qsktime_kr,

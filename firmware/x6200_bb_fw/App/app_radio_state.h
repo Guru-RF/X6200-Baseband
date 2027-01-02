@@ -106,6 +106,9 @@ void App_RadioState_SetCwKeyMode(SdrCwKeyMode mode);
 void App_RadioState_SetCwPaddleMode(SdrCwPaddleMode mode);
 void App_RadioState_SetCwVol(uint8_t cwvol);
 void App_RadioState_SetCwTrain(bool training);
+/* Threshold is the raw host byte in 0.5 dB units, 0..25 dB. */
+#define APP_RADIO_STATE_CW_DEC_THRESH_MAX 50u
+void App_RadioState_SetCwDecoder(bool enabled, uint8_t threshold);
 /*
  * CW timing from hostlink cmd34: qsk_time in ms and the dah/dot duration ratio
  * in tenths. Out-of-range values are clamped to SDR_CW_QSK_TIME_MS_MIN/MAX and

@@ -20,6 +20,7 @@ typedef enum {
     APP_SCHED_EV_POWER,
     APP_SCHED_EV_HOSTLINK,
     APP_SCHED_EV_HOSTLINK_EXT,
+    APP_SCHED_EV_CW_DEC,
     APP_SCHED_EV_COUNT
 } AppSchedulerEvent;
 

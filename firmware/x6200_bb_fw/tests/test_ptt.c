@@ -34,6 +34,7 @@
 #include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_cw.h"
+#include "sdr_cw_decoder.h"
 #include "sdr_limiter.h"
 #include "sdr_nb.h"
 #include "sdr_nbfm.h"
@@ -107,6 +108,7 @@ DOES_NOTHING(Sdr_AGC_ResetStats)
 DOES_NOTHING(Sdr_AM_Init)
 DOES_NOTHING(Sdr_AudioEq_Init)
 DOES_NOTHING(Sdr_CW_Init)
+DOES_NOTHING(Sdr_CwDecoder_Init)
 DOES_NOTHING(Sdr_Limiter_Init)
 DOES_NOTHING(Sdr_NBFM_Init)
 DOES_NOTHING(Sdr_NB_Init)

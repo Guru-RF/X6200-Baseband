@@ -55,6 +55,16 @@ static inline void Sdr_Nco_SetStep(Sdr_Nco *nco, float re, float im)
     nco->step_imag = im;
 }
 
+/* Rotate the current oscillator phase by angle radians. */
+static inline void Sdr_Nco_Rotate(Sdr_Nco *nco, float angle) {
+    float c = cosf(angle);
+    float s = sinf(angle);
+    float next_real = nco->real * c - nco->imag * s;
+
+    nco->imag = nco->real * s + nco->imag * c;
+    nco->real = next_real;
+}
+
 /* Advance one sample. */
 static inline void Sdr_Nco_Step(Sdr_Nco *nco)
 {

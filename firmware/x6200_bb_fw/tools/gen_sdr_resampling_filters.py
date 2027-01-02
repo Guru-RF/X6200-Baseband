@@ -124,6 +124,36 @@ FILTERS = [
         "note": "WFM audio 96 -> 48 kHz",
     },
     {
+        "kind": "halfband_decim",
+        "name": "sdr_decim_cw_12_6",
+        "fs_in_khz": 12,
+        "fs_out_khz": 6,
+        "f_pass_khz": 0.6,
+        "f_stop_khz": 5.4,
+        "order": 6,
+        "note": "CW decoder IQ 12 -> 6 kHz",
+    },
+    {
+        "kind": "halfband_decim",
+        "name": "sdr_decim_cw_6_3",
+        "fs_in_khz": 6,
+        "fs_out_khz": 3,
+        "f_pass_khz": 0.6,
+        "f_stop_khz": 2.4,
+        "order": 14,
+        "note": "CW decoder IQ 6 -> 3 kHz",
+    },
+    {
+        "kind": "halfband_decim",
+        "name": "sdr_decim_cw_3_1p5",
+        "fs_in_khz": 3,
+        "fs_out_khz": 1.5,
+        "f_pass_khz": 0.6,
+        "f_stop_khz": 0.9,
+        "order": 60,
+        "note": "CW decoder IQ 3 -> 1.5 kHz",
+    },
+    {
         "kind": "fir_interp",
         "name": "sdr_interp_24_5",
         "fs_in_khz": 24,
@@ -361,9 +391,10 @@ def design_filter(cfg: dict) -> dict:
 
     if fs_in <= 0 or fs_out <= 0:
         raise ValueError(f"{name}: sample rates must be positive")
-    if fs_in % fs_out != 0:
+    ratio = fs_in / fs_out
+    if abs(ratio - round(ratio)) > 1e-9:
         raise ValueError(f"{name}: fs_in must be an integer multiple of fs_out")
-    decim = fs_in // fs_out
+    decim = int(round(ratio))
     if decim != 2:
         raise ValueError(f"{name}: this script expects decimation factor 2, got {decim}")
 

@@ -11,6 +11,11 @@
 # So does the signal test of the AM and narrow FM limiter:
 #
 #   make -C tests run-limiter
+#
+# CW decoder quality metric (optional, not part of run):
+#
+#   make -C tests run-cw-metric
+#   tests/test_cw_decoder --full
 
 CC      ?= gcc
 CFLAGS  ?= -std=c11 -Wall -Wextra -Werror -O2
@@ -42,9 +47,19 @@ RDS_SRCS     = test_rds.c ../App/app_hostlink_ext.c ../App/SDR/sdr_rds.c ../App/
                $(CMSIS)/Source/BasicMathFunctions/arm_offset_f32.c
 BINS = test_nvram test_hm_key test_pca9535 test_cobs test_compressor test_hostlink_ext \
        test_codec test_agc test_radio_state test_ptt test_rx_epoch test_rds test_telemetry \
-       test_tx_latch test_limiter
+       test_tx_latch test_limiter test_cw_decoder
 LIMITER_SRCS = test_limiter.c ../App/SDR/sdr_limiter.c
 LIMITER_HARNESS_SRCS = limiter_harness.c ../App/SDR/sdr_limiter.c
+CW_DEC_SRCS = test_cw_decoder.c ../App/SDR/sdr_cw_decoder.c \
+              ../App/SDR/sdr_halfband_decim.c \
+              $(CMSIS)/Source/TransformFunctions/arm_cfft_f32.c \
+              $(CMSIS)/Source/TransformFunctions/arm_cfft_init_f32.c \
+              $(CMSIS)/Source/TransformFunctions/arm_cfft_radix8_f32.c \
+              $(CMSIS)/Source/TransformFunctions/arm_bitreversal2.c \
+              $(CMSIS)/Source/CommonTables/arm_common_tables.c \
+              $(CMSIS)/Source/CommonTables/arm_const_structs.c \
+              $(CMSIS)/Source/SupportFunctions/arm_copy_f32.c \
+              $(CMSIS)/Source/SupportFunctions/arm_fill_f32.c
 
 # SSB transmit chain: the real TX DSP and ALC sources and the CMSIS-DSP kernels
 # they call. __GNUC_PYTHON__ is the CMSIS-DSP switch for a build without
@@ -75,7 +90,7 @@ TX_DEPS   = $(TX_SRCS) ../App/SDR/sdr_tx.c $(wildcard ../App/SDR/*.h ../App/*.h)
 TELEM_SRCS = test_telemetry.c ../App/app_telemetry.c ../App/SDR/sdr_tx.c \
              $(filter-out tx_chain_harness.c ../App/app_alc.c,$(TX_SRCS))
 
-.PHONY: all run run-tx run-limiter clean
+.PHONY: all run run-tx run-limiter run-cw-metric clean
 
 all: $(BINS)
 
@@ -107,6 +122,10 @@ test_tx_latch: $(TX_LATCH_SRCS)
 test_compressor: $(COMP_SRCS)
 	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 -Istubs_comp -I../App -I../App/SDR \
 	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(COMP_SRCS) -lm
+
+test_cw_decoder: $(CW_DEC_SRCS)
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 -Istubs_comp -I../App -I../App/SDR \
+	    $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude -o $@ $(CW_DEC_SRCS) -lm
 
 test_limiter: $(LIMITER_SRCS)
 	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 -Istubs_comp -I../App -I../App/SDR \
@@ -165,6 +184,9 @@ run-tx: tx_chain_harness tx_chain_harness_nocorr
 run-limiter: limiter_harness
 	$(PYTHON) test_limiter_signal.py ./limiter_harness
 
+run-cw-metric: test_cw_decoder
+	./test_cw_decoder --metric
+
 run: $(BINS)
 	./test_nvram
 	./test_hm_key
@@ -181,6 +203,7 @@ run: $(BINS)
 	./test_telemetry
 	./test_tx_latch
 	./test_limiter
+	./test_cw_decoder
 
 clean:
 	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr limiter_harness

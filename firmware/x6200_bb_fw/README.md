@@ -61,7 +61,8 @@ alternative ones.
   selectable 15 / 10 / 7 kHz bandwidth profiles) and WFM demodulation, with
   channel filtering, noise blanker, spectral noise reduction (a CoFi-Lite
   derivative, see Credits), notch, five-band equalizer, AGC and squelch, plus a
-  spectrum/waterfall stream for the host.
+  Morse decoder that reports text and speed, and a spectrum/waterfall stream for
+  the host.
 - **TX**: SSB (with CESSB), CW, AM/SAM and NFM modulation, a two-band microphone
   audio compressor/expander, a five-band microphone equalizer, automatic level
   control (per-band level, a ramp-anchored slow trim, fast peak protection,

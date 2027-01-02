@@ -8,6 +8,7 @@ target_sources(App PRIVATE
     sdr_ssb.c
     sdr_cessb.c
     sdr_cw.c
+    sdr_cw_decoder.c
     sdr_am.c
     sdr_fm_disc.c
     sdr_nbfm.c

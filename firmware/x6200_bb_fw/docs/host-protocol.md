@@ -42,6 +42,8 @@ stream travel on a separate USART2 data link; see
 | `0x0000..0x0080` | 129 B | identity strings (see below) |
 | `0x0100..0x02FA` | 507 B | calibration block |
 | `0x2000` | 1 B | ready flag, reads `1` |
+| `0x3000..0x303F` | 64 B | decoded CW text ([CW decoder](#cw-decoder)) |
+| `0x3040..0x3043` | 4 B | decoded CW speed |
 | other | 1 B | one zero byte |
 
 The identity block (`0x0000..0x0080`) holds zero-terminated strings, each up to
@@ -126,6 +128,30 @@ With both paddles squeezed, iambic A/B alternate the dit/dah sequence, while
 ultimatic repeats the last-pressed paddle without alternation. Index 34
 (`0x0088`) carries the QSK hold-off and the dah/dot duration ratio; the hold-off
 is clamped between the minimum safe value and the maximum protocol value.
+
+### CW decoder
+
+In CW and CWR the firmware decodes the strongest Morse signal inside the receive
+filter, at most 600 Hz from the tuned frequency. Index 32 (`0x0080`) controls it:
+
+| Bits | Field |
+|---|---|
+| `0..7` | detection threshold in steps of 0.5 dB, 0..50; a higher value counts as 50 |
+| `8` | enable |
+
+The decoder is on, with `0x23` as threshold, until the host writes this word. A
+value without bit 8 switches it off, also when the host only meant to set the
+threshold.
+
+| Address | Type | Contents |
+|---|---|---|
+| `0x3000` | 64 B | the last 63 characters, zero-terminated; once it is full, the oldest one drops out at the front |
+| `0x3040` | u32 | speed in WPM, little-endian; 0 when nothing has been decoded yet |
+
+- Prosigns read as `<SK>`, `<AR>` and so on, a sign that is not Morse as `<ERR>`.
+- Retuning, a filter change, a transmission and a change between CW and CWR keep
+  the text and the speed. Switching the decoder on or off and entering or leaving
+  CW clear both.
 
 ### ATU network command word
 

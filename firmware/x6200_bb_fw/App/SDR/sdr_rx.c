@@ -15,6 +15,7 @@
 #include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_cw.h"
+#include "sdr_cw_decoder.h"
 #include "sdr_nbfm.h"
 #include "sdr_notch.h"
 #include "sdr_nr.h"
@@ -307,6 +308,10 @@ static void rx_cfg_commit(const SdrRxCfg *cfg) {
     s_rx_cfg_published = true;
     s_mode         = snapshot.rx_mode;
     Bsp_Irq_RestoreAudio(key);
+    Sdr_CwDecoder_SetPassband(snapshot.filter_low_hz,
+                              snapshot.filter_high_hz);
+    Sdr_CwDecoder_SetMode(snapshot.rx_mode);
+    Sdr_CwDecoder_NotifyConfigChanged();
 
     if (mode_changed || fftdec_changed) {
         Sdr_Audio_Decim_Reset(&s_decim_48_24);
@@ -506,6 +511,10 @@ bool Sdr_Rx_Process(float *audio48, uint32_t n) {
 
     Sdr_IQ_Data decim_data = Sdr_Decimate_Process(iq);
     const SdrRxAudioPlan *plan = s_audio_plan_valid ? s_audio_plan : NULL;
+
+    if (s_mode == SDR_MOD_CW || s_mode == SDR_MOD_CWR) {
+        Sdr_CwDecoder_FeedIq(&decim_data);
+    }
     bool demod_done = false;
 
     switch (s_mode) {
