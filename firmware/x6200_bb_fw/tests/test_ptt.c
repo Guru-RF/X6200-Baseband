@@ -19,6 +19,7 @@
 #include "app_scheduler.h"
 #include "app_stream.h"
 #include "app_telemetry.h"
+#include "app_tx_latch.h"
 #include "app_tx_monitor.h"
 #include "bsp_board.h"
 #include "bsp_exti.h"
@@ -27,7 +28,6 @@
 #include "bsp_time.h"
 #include "drv_codec.h"
 #include "drv_fpga.h"
-#include "drv_pa_bias.h"
 #include "sdr_agc.h"
 #include "sdr_am.h"
 #include "sdr_audio_eq.h"
@@ -136,7 +136,6 @@ GIVES(bool, App_RadioState_IsConfigured, true)
 GIVES(bool, App_RadioState_IsMuted, false)
 GIVES(bool, Bsp_Board_IsExtMicConnected, false)
 GIVES(bool, Bsp_Board_IsExtMicPttPressed, false)
-GIVES(bool, Drv_PaBias_IsEnabled, true)
 GIVES(bool, Sdr_AGC_IsEnabled, false)
 GIVES(bool, Sdr_Spectrum_Is_Noise_Valid, false)
 GIVES(float, App_RadioState_GetLeftDacScale, 0.0f)
@@ -254,11 +253,28 @@ int main(void)
 {
     int points;
 
+    App_TxLatch_Init();
     if (App_Radio_Init() != 0 || App_Ptt_Init() != 0 || App_Radio_SetRadioMode(APP_RADIO_MODE_RX) != 0) {
         printf("FAIL: init\n");
         return 1;
     }
     expect("start", false);
+
+    /* The boot latch: no TX before every start-up step has reported success,
+     * and none at all after one that failed. */
+    ptt(true);
+    expect("PTT before the start-up is done", false);
+    ptt(false);
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_ALL, true);
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_PA_BIAS, false);
+    App_TxLatch_Seal();
+    ptt(true);
+    expect("PTT with a failed start-up step", false);
+    ptt(false);
+    expect("PTT off with a failed start-up step", false);
+    App_TxLatch_Init();
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_ALL, true);
+    App_TxLatch_Seal();
 
     ptt(true);
     points = let_in;

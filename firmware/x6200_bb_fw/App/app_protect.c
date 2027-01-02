@@ -918,6 +918,7 @@ void App_Protect_SetChargeEnabled(bool enabled) {
 }
 
 int App_Protect_Init(void) {
+    int rc;
 #if BSP_PROF_ENABLE
     s_step_cpu_hz = Bsp_Time_GetCpuHz();
 #endif
@@ -939,7 +940,12 @@ int App_Protect_Init(void) {
     evaluate();
 
     if (Bsp_Time_StartTimer(BSP_TIME_TIMER_PROTECT, protect_tick, 0) != 0) {
-        LOG_ERROR("tim6 start failed");
+        LOG_ERROR("tim6 start failed, inhibiting charge");
+        s_inhibit_desired = true;
+        rc = Drv_Charger_InhibitCharge();
+        if (rc != 0) {
+            LOG_ERROR("charge inhibit failed (%d)", rc);
+        }
         return -1;
     }
     return 0;

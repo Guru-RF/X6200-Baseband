@@ -48,6 +48,12 @@ The identity block (`0x0000..0x0080`) holds zero-terminated strings, each up to
 32 bytes: hardware version at `+0x01`, FPGA version at `+0x21`, firmware version
 at `+0x41`, firmware date at `+0x61`.
 
+Byte `0x0000` is the start-up fault mask: `0` when TX is available, otherwise one
+bit per start-up step that failed. TX stays refused for as long as any bit is set,
+until the next start. Bit 0 is the calibration block, 1 the FPGA, 2 the I/O
+expander, 3 the ADC monitor, 4 the PA bias DAC, 5 a hardware revision without PA
+bias support and 6 the protection tick.
+
 ### Write
 
 | Range | Contents |

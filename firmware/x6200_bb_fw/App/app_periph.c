@@ -18,6 +18,8 @@ static BspPin const s_detect[3] = {
 };
 
 static uint8_t s_hw_rev;
+static bool    s_pca_ok;
+static bool    s_adc_ok;
 
 static uint8_t periph_read_hw_rev(void) {
     uint8_t n = 0;
@@ -30,17 +32,34 @@ static uint8_t periph_read_hw_rev(void) {
 }
 
 int App_Periph_Init(void) {
+    int rc;
+
     s_hw_rev = periph_read_hw_rev();
     LOG_INFO("Hardware version: %u", s_hw_rev);
-    if (Drv_Pca9535_Init() != 0) {
-        return -1;
+
+    rc = Drv_Pca9535_Init();
+    s_pca_ok = (rc == 0);
+    if (rc != 0) {
+        LOG_WARN("pca9535 init failed (%d)", rc);
     }
-    if (Drv_AdcMon_Init() != 0) {
-        return -1;
+
+    rc = Drv_AdcMon_Init();
+    s_adc_ok = (rc == 0);
+    if (rc != 0) {
+        LOG_WARN("adc monitor init failed (%d)", rc);
     }
-    return 0;
+
+    return (s_pca_ok && s_adc_ok) ? 0 : -1;
 }
 
 uint8_t App_Periph_HwRev(void) {
     return s_hw_rev;
+}
+
+bool App_Periph_PcaOk(void) {
+    return s_pca_ok;
+}
+
+bool App_Periph_AdcOk(void) {
+    return s_adc_ok;
 }

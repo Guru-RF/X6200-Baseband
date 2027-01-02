@@ -25,12 +25,17 @@ _Static_assert(offsetof(DrvNvramCalib, bias_final) ==
 
 static uint8_t s_settings[DRV_NVRAM_SETTINGS_LEN] BSP_RAM_D1_BSS;
 static DrvNvramCalib s_calib BSP_RAM_D1_BSS;
+static bool s_calib_valid;
 /* Written from the host-link main-loop task, read from the main-loop
  * power-off phase. */
 static volatile bool s_charge_enabled = true;
 
 const DrvNvramCalib *App_Nvram_Calib(void) {
     return &s_calib;
+}
+
+bool App_Nvram_CalibValid(void) {
+    return s_calib_valid;
 }
 
 bool App_Nvram_TxAllowed(uint32_t freq_hz) {
@@ -128,17 +133,20 @@ int App_Nvram_Init(void) {
         if (s_calib.bias_final == 0xFFFFu) {
             s_calib.bias_final = 0u;
         }
+        s_calib_valid = true;
         LOG_INFO("calib ok");
     } else if (rc == DRV_NVRAM_ERR_MARKER) {
         /* No valid per-unit calibration and no defaults available, so the
          * block is zeroed to keep the FPGA frontend on safe values instead of
          * uninitialized bytes. */
+        s_calib_valid = false;
         s_calib = (DrvNvramCalib){ 0 };
         LOG_WARN("calib markers invalid, zeroed");
         if (first_rc == 0) {
             first_rc = rc;
         }
     } else {
+        s_calib_valid = false;
         s_calib = (DrvNvramCalib){ 0 };
         LOG_ERROR("calib read error %d", rc);
         if (first_rc == 0) {

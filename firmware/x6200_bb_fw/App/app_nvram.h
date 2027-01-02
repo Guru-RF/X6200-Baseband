@@ -36,6 +36,9 @@ int App_Nvram_ChargeSave(void);
  */
 const DrvNvramCalib *App_Nvram_Calib(void);
 
+/* True when the calibration region was read with valid version markers. */
+bool App_Nvram_CalibValid(void);
+
 /*
  * TX permission for a frequency from the current calibration RAM copy.
  * fullband_txe allows every frequency; otherwise the frequency must fall inside

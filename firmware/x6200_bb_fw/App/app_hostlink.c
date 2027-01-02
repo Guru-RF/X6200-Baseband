@@ -16,6 +16,7 @@
 #include "app_radio.h"
 #include "app_radio_state.h"
 #include "app_scheduler.h"
+#include "app_tx_latch.h"
 #include "board_config.h"
 #include "bsp_boot.h"
 #include "bsp_i2c_slave.h"
@@ -137,11 +138,11 @@ typedef enum {
     HOSTLINK_CMD_IDX_XIT = 43u
 } HostlinkCmdIndex;
 
-/* Base-info wire image the host reads at 0x0000: a reserved byte then the
- * hardware, FPGA, firmware and build-date version fields; order and field
+/* Base-info wire image the host reads at 0x0000: a TX init fault byte then
+ * the hardware, FPGA, firmware and build-date version fields; order and field
  * sizes are the host protocol. */
 typedef struct {
-    uint8_t reserved;
+    uint8_t tx_faults; /* fault bit mask, 0 = TX ready */
     char    hw_ver[32];
     char    fpga_ver[32];
     char    fw_ver[32];
@@ -150,6 +151,10 @@ typedef struct {
 
 _Static_assert(sizeof(AppHostlinkBaseInfo) == HOSTLINK_BASE_INFO_LEN,
                "base-info wire layout");
+_Static_assert((APP_TX_LATCH_FAULT_ALL & ~0xFFu) == 0u,
+               "base-info carries the whole TX fault mask");
+_Static_assert(offsetof(AppHostlinkBaseInfo, tx_faults) == 0x00u,
+               "base-info offset");
 _Static_assert(offsetof(AppHostlinkBaseInfo, hw_ver) == 0x01u,
                "base-info offset");
 _Static_assert(offsetof(AppHostlinkBaseInfo, fpga_ver) == 0x21u,
@@ -174,6 +179,7 @@ static bool              s_swr_scan_host;
 
 static void build_base_info(void) {
     memset(&s_base_info, 0, sizeof(s_base_info));
+    s_base_info.tx_faults = (uint8_t)App_TxLatch_GetFaults();
 
     uint8_t hw = App_Periph_HwRev();
     (void)snprintf(s_base_info.hw_ver, sizeof(s_base_info.hw_ver),

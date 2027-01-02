@@ -15,12 +15,12 @@
 #include "app_scheduler.h"
 #include "app_stream.h"
 #include "app_telemetry.h"
+#include "app_tx_latch.h"
 #include "board_config.h"
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_board.h"
 #include "drv_codec.h"
-#include "drv_pa_bias.h"
 
 #include "arm_math.h"
 #include "bsp_gpio.h"
@@ -1530,8 +1530,9 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
             LOG_WARN("tx refused: host configuration not loaded");
             return -1;
         }
-        if (!Drv_PaBias_IsEnabled()) {
-            LOG_WARN("tx refused: pa bias not available");
+        if (App_TxLatch_IsBlocked()) {
+            LOG_WARN("tx refused: boot latch faults 0x%02X",
+                     (unsigned)App_TxLatch_GetFaults());
             return -1;
         }
         if (App_Protect_IsTxInhibited()) {
