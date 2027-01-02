@@ -48,7 +48,7 @@
  * keeps a steady -20 dBFS tone from fading by more than 6 dB, the fall limit
  * bounds the makeup gain. */
 #define SDR_COMPRESSOR_TH_RISE_MAX_DB      6.0f
-#define SDR_COMPRESSOR_TH_FALL_MAX_DB      30.0f
+#define SDR_COMPRESSOR_TH_FALL_MAX_DB      12.0f
 /* A band this quiet, about one int16 step, is digital silence or dither on
  * TXIN. The codec's own noise is above it once the mic preamp adds 20 dB. */
 #define SDR_COMPRESSOR_SILENCE_DB          (-90.0f)
