@@ -288,6 +288,14 @@ previous packet. The level is a signed byte.
 - Older firmware without the meter sends `0` at `0x216` in the OEM packet,
   even on receive. Firmware with the meter sends `-128` on receive.
 
+### ADC overload
+
+Bit 8 of the flag word, at `0x204` in the OEM packet and at `0x404` in profile 1,
+says that the receive ADC reached full scale. The firmware looks at the lowest and
+the highest sample of each FPGA status read, so a peak shorter than the time
+between two reads counts too. The bit is off again once a read stayed below full
+scale. Older firmware always sends 0.
+
 ### RDS report
 
 In WFM the firmware decodes RDS, the data signal that broadcast stations send at
