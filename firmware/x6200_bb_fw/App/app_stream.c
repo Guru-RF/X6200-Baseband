@@ -44,6 +44,10 @@ _Static_assert(APP_STREAM_TX_QUEUE - 1u >=
 /* Wire payload of an audio frame: type, seq and the mono samples. */
 #define APP_STREAM_AUDIO_PAYLOAD (2u + 2u * APP_STREAM_FRAME_SAMPLES)
 
+/* Transmit buffers: alternated so one can be prepared while the other is on
+ * the wire. */
+#define APP_STREAM_TX_BUFS 2u
+
 /* Receive byte polling period; the USART2 receive ring is drained here. */
 #define APP_STREAM_RX_PERIOD_MS  1u
 
@@ -63,10 +67,20 @@ typedef struct {
 } AppStreamTxRing;
 
 typedef struct {
-    uint16_t head;
-    uint16_t tail;
-    int16_t  data[APP_STREAM_RX_SAMPLES];
+    volatile uint16_t head;
+    volatile uint16_t tail;
+    int16_t           data[APP_STREAM_RX_SAMPLES];
 } AppStreamRxRing;
+
+typedef struct {
+    bool     sending;
+    uint8_t  send_idx;
+    bool     ready;
+    uint8_t  ready_idx;
+    uint16_t ready_len;
+    bool     prep;
+    uint8_t  prep_idx;
+} AppStreamTxState;
 
 /* Incremental chunked-telemetry sweep: the packet stays owned by the caller and
  * must not change until the last chunk has been queued. */
@@ -82,7 +96,7 @@ static AppStreamMode s_mode       = APP_STREAM_MODE_DEFAULT;
 static AppStreamMode s_framing    = APP_STREAM_MODE_DEFAULT;
 static uint8_t       s_audio_routes;
 static AppStreamTapPoint s_demod_tap = APP_STREAM_TAP_DEMOD;
-static bool          s_busy;
+static AppStreamTxState s_tx;
 static uint8_t       s_telem_frame_id;
 static uint8_t       s_audio_seq;
 static AppStreamTxRing        s_audio_tx BSP_RAM_D1_BSS;
@@ -111,8 +125,17 @@ static struct {
     uint32_t max_ms;
 } s_tele_meas;
 #endif
-static uint8_t s_dma_buf[APP_STREAM_WIRE_MAX]
+
+/* Buffer 0 carries default SLIP telemetry up to the wire frame maximum; buffer
+ * 1 only carries COBS-encoded custom frames, which are much shorter. */
+static uint8_t s_tx_buf_large[APP_STREAM_WIRE_MAX]
     __attribute__((section(".dma_d2"), aligned(32)));
+static uint8_t s_tx_buf_custom[APP_COBS_ENCODED_MAX]
+    __attribute__((section(".dma_d2"), aligned(32)));
+
+static uint8_t *tx_buf_ptr(uint8_t idx) {
+    return (idx == 0u) ? s_tx_buf_large : s_tx_buf_custom;
+}
 
 static void stream_pump(void);
 static void stream_apply(void);
@@ -218,16 +241,50 @@ static void telemetry_cancel(void) {
     s_telem_send.off    = 0u;
 }
 
+static bool tx_buf_used(uint8_t idx) {
+    return (s_tx.sending && s_tx.send_idx == idx) ||
+           (s_tx.ready && s_tx.ready_idx == idx) ||
+           (s_tx.prep && s_tx.prep_idx == idx);
+}
+
+/* Pick and reserve a transmit buffer not owned by the DMA, prepared, or
+ * already filled. Caller holds the audio mask. */
+static bool tx_reserve_free(uint8_t *idx) {
+    if (s_tx.prep) {
+        return false;
+    }
+    for (uint8_t i = 0u; i < APP_STREAM_TX_BUFS; i++) {
+        if (!tx_buf_used(i)) {
+            s_tx.prep     = true;
+            s_tx.prep_idx = i;
+            *idx          = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void stream_tx_fail(void) {
+    uint32_t base = Bsp_Irq_SaveAudio();
+
+    s_tx.sending = false;
+    s_stats.tx_drops++;
+    Bsp_Irq_RestoreAudio(base);
+}
+
 /* Switch the applied framing once the channel is idle, dropping any frames that
  * were queued under the old framing so none is split across the two. */
 static void stream_apply(void) {
     uint32_t base;
+    bool     idle;
 
-    if (s_busy || s_framing == s_mode) {
+    base = Bsp_Irq_SaveAudio();
+    idle = !s_tx.sending && !s_tx.ready;
+    if (!idle || s_framing == s_mode) {
+        Bsp_Irq_RestoreAudio(base);
         return;
     }
     s_framing = s_mode;
-    base      = Bsp_Irq_SaveAudio();
     tx_reset(&s_audio_tx);
     tx_reset(&s_telem_tx);
     telemetry_cancel();
@@ -236,97 +293,138 @@ static void stream_apply(void) {
              s_framing == APP_STREAM_MODE_CUSTOM ? "custom" : "default");
 }
 
-/* Start the next queued frame: audio first, then telemetry. */
+/* Start the next queued frame: audio first, then telemetry. The ring slot stays
+ * reserved until the copy finishes so the producer cannot overwrite it. */
 static void stream_pump(void) {
-    const uint8_t *data       = 0;
+    const uint8_t *src        = 0;
     uint16_t       len        = 0u;
     bool           from_audio = false;
-    uint32_t       base       = Bsp_Irq_SaveAudio();
-
-    if (!s_busy && s_framing == APP_STREAM_MODE_CUSTOM) {
-        data = tx_peek(&s_audio_tx, &len);
-        if (data != 0) {
+    bool           start      = false;
+    uint8_t        idx        = 0u;
+    uint32_t       base;
+    base = Bsp_Irq_SaveAudio();
+    if (s_framing == APP_STREAM_MODE_CUSTOM && tx_reserve_free(&idx)) {
+        src = tx_peek(&s_audio_tx, &len);
+        if (src != 0) {
             from_audio = true;
         } else {
-            data = tx_peek(&s_telem_tx, &len);
+            src = tx_peek(&s_telem_tx, &len);
         }
-        if (data != 0) {
-            memcpy(s_dma_buf, data, len);
-            if (from_audio) {
-                tx_pop(&s_audio_tx);
-            } else {
-                tx_pop(&s_telem_tx);
-            }
-            s_busy = true;
+        if (src == 0) {
+            s_tx.prep = false;
         }
     }
     Bsp_Irq_RestoreAudio(base);
+    if (src == 0) {
+        return;
+    }
 
-    if (data != 0 &&
-        Bsp_Uart_WriteAsync(BSP_UART_AUX, s_dma_buf, len, stream_tx_done, 0) != 0) {
-        base   = Bsp_Irq_SaveAudio();
-        s_busy = false;
-        s_stats.tx_drops++;
-        Bsp_Irq_RestoreAudio(base);
-        stream_pump();
+    memcpy(tx_buf_ptr(idx), src, len);
+
+    base = Bsp_Irq_SaveAudio();
+    if (from_audio) {
+        tx_pop(&s_audio_tx);
+    } else {
+        tx_pop(&s_telem_tx);
+    }
+    s_tx.prep = false;
+    if (!s_tx.sending) {
+        s_tx.sending  = true;
+        s_tx.send_idx = idx;
+        start         = true;
+    } else {
+        s_tx.ready     = true;
+        s_tx.ready_idx = idx;
+        s_tx.ready_len = len;
+    }
+    Bsp_Irq_RestoreAudio(base);
+
+    if (start &&
+        Bsp_Uart_WriteAsync(BSP_UART_AUX, tx_buf_ptr(idx), len, stream_tx_done,
+                            0) != 0) {
+        stream_tx_fail();
     }
 }
 
+/* Free the finished buffer and start a pre-built one; if the pump did not
+ * prepare another frame, start preparing the next queued one right away so the
+ * channel keeps draining while the main loop is busy elsewhere. */
 static void stream_tx_done(int status, void *ctx) {
+    uint8_t  idx = 0u;
+    uint16_t len = 0u;
+    bool     start = false;
     uint32_t base;
 
     (void)status;
     (void)ctx;
-    base   = Bsp_Irq_SaveAudio();
-    s_busy = false;
+    base = Bsp_Irq_SaveAudio();
+    s_tx.sending = false;
+    if (s_tx.ready) {
+        s_tx.ready   = false;
+        s_tx.sending = true;
+        s_tx.send_idx = s_tx.ready_idx;
+        idx           = s_tx.ready_idx;
+        len           = s_tx.ready_len;
+        start         = true;
+    }
     Bsp_Irq_RestoreAudio(base);
 
-    stream_apply();
-    stream_pump();
+    if (start &&
+        Bsp_Uart_WriteAsync(BSP_UART_AUX, tx_buf_ptr(idx), len, stream_tx_done,
+                            0) != 0) {
+        stream_tx_fail();
+        return;
+    }
+    if (!start) {
+        stream_pump();
+    }
 }
 
 static void stream_send_default_telemetry(const uint8_t *packet, size_t len) {
     uint32_t base;
-    bool     start = false;
-    size_t   n     = 0u;
+    size_t   n = 0u;
 
     base = Bsp_Irq_SaveAudio();
-    if (!s_busy) {
-        n      = slip_encode(packet, len, s_dma_buf);
-        s_busy = true;
-        start  = true;
-    }
-    Bsp_Irq_RestoreAudio(base);
-
-    if (!start) {
-        s_stats.tx_drops++;
-        return;
-    }
-    if (Bsp_Uart_WriteAsync(BSP_UART_AUX, s_dma_buf, (uint16_t)n, stream_tx_done,
-                            0) != 0) {
-        base   = Bsp_Irq_SaveAudio();
-        s_busy = false;
+    if (tx_buf_used(0u)) {
         s_stats.tx_drops++;
         Bsp_Irq_RestoreAudio(base);
+        return;
+    }
+    s_tx.prep     = true;
+    s_tx.prep_idx = 0u;
+    Bsp_Irq_RestoreAudio(base);
+
+    n = slip_encode(packet, len, s_tx_buf_large);
+
+    base = Bsp_Irq_SaveAudio();
+    s_tx.prep = false;
+    if (s_tx.sending || s_tx.ready) {
+        s_stats.tx_drops++;
+        Bsp_Irq_RestoreAudio(base);
+        return;
+    }
+    s_tx.sending  = true;
+    s_tx.send_idx = 0u;
+    Bsp_Irq_RestoreAudio(base);
+
+    if (Bsp_Uart_WriteAsync(BSP_UART_AUX, s_tx_buf_large, (uint16_t)n,
+                            stream_tx_done, 0) != 0) {
+        stream_tx_fail();
+        return;
     }
 #if BSP_PROF_ENABLE
-    else {
-        stream_telemetry_note_done();
-    }
+    stream_telemetry_note_done();
 #endif
 }
 
 /* Begin a chunked telemetry sweep. The caller keeps the packet unchanged until
  * it is no longer pending; the receive task finishes queueing it. */
 static void telemetry_start(const uint8_t *packet, size_t len) {
-    uint32_t base = Bsp_Irq_SaveAudio();
-
     s_telem_send.packet   = packet;
     s_telem_send.len      = len;
     s_telem_send.off      = 0u;
     s_telem_send.frame_id = s_telem_frame_id++;
     s_telem_send.active   = true;
-    Bsp_Irq_RestoreAudio(base);
 }
 
 #if BSP_PROF_ENABLE
@@ -364,17 +462,14 @@ static void telemetry_step(void) {
         size_t         n;
         uint8_t        id;
         int            el;
-        uint32_t       base = Bsp_Irq_SaveAudio();
 
         if (!s_telem_send.active) {
-            Bsp_Irq_RestoreAudio(base);
             break;
         }
         packet = s_telem_send.packet;
         off    = s_telem_send.off;
         id     = s_telem_send.frame_id;
         n      = s_telem_send.len - off;
-        Bsp_Irq_RestoreAudio(base);
 
         if (n > APP_STREAM_TELEM_CHUNK) {
             n = APP_STREAM_TELEM_CHUNK;
@@ -387,10 +482,11 @@ static void telemetry_step(void) {
 
         el = App_Cobs_Encode(payload, 4u + n, enc, sizeof(enc));
 
-        base = Bsp_Irq_SaveAudio();
         if (s_telem_send.active && s_telem_send.off == off) {
             if (el <= 0 || !tx_push(&s_telem_tx, enc, (uint16_t)el)) {
+                uint32_t base = Bsp_Irq_SaveAudio();
                 s_stats.tx_drops++;
+                Bsp_Irq_RestoreAudio(base);
             }
             s_telem_send.off = off + n;
             if (s_telem_send.off >= s_telem_send.len) {
@@ -400,7 +496,6 @@ static void telemetry_step(void) {
 #endif
             }
         }
-        Bsp_Irq_RestoreAudio(base);
     }
     stream_pump();
 }
@@ -408,6 +503,8 @@ static void telemetry_step(void) {
 static void stream_rx_frame(const uint8_t *frame, size_t len) {
     AppStreamRxRing *r;
     uint8_t          type;
+    int16_t          samples[APP_STREAM_FRAME_SAMPLES];
+    uint32_t         base;
 
     if (len != APP_STREAM_AUDIO_PAYLOAD) {
         s_stats.rx_drops++;
@@ -420,14 +517,22 @@ static void stream_rx_frame(const uint8_t *frame, size_t len) {
         return;
     }
     for (size_t i = 0u; i < APP_STREAM_FRAME_SAMPLES; i++) {
-        int16_t sample = (int16_t)((uint16_t)frame[2u + 2u * i] |
-                                   ((uint16_t)frame[3u + 2u * i] << 8));
-        rx_push_sample(r, sample);
+        samples[i] = (int16_t)((uint16_t)frame[2u + 2u * i] |
+                               ((uint16_t)frame[3u + 2u * i] << 8));
     }
+    base = Bsp_Irq_SaveAudio();
+    for (size_t i = 0u; i < APP_STREAM_FRAME_SAMPLES; i++) {
+        rx_push_sample(r, samples[i]);
+    }
+    Bsp_Irq_RestoreAudio(base);
 }
 
 static void stream_rx_task(void) {
     uint8_t byte;
+
+    /* A mode switch is applied here once the channel is idle, so no frame is
+     * split across the two framings. */
+    stream_apply();
 
     /* The receive direction is shared by mode: default framing is polled by the
      * host command module, custom framing (COBS audio) is decoded here. */
@@ -506,7 +611,10 @@ int App_Stream_Init(void) {
     s_framing        = APP_STREAM_MODE_DEFAULT;
     s_audio_routes   = 0u;
     s_demod_tap      = APP_STREAM_TAP_DEMOD;
-    s_busy           = false;
+    s_tx.sending  = false;
+    s_tx.ready    = false;
+    s_tx.prep     = false;
+    s_tx.send_idx = 0u;
     s_telem_frame_id = 0u;
     s_audio_seq      = 0u;
     s_telem_send.packet = 0;
@@ -632,12 +740,8 @@ void App_Stream_SendAudio(uint8_t type, const int16_t *pcm, size_t samples) {
         s_stats.tx_drops++;
         return;
     }
-    {
-        uint32_t base = Bsp_Irq_SaveAudio();
-        if (!tx_push(&s_audio_tx, enc, (uint16_t)el)) {
-            s_stats.tx_drops++;
-        }
-        Bsp_Irq_RestoreAudio(base);
+    if (!tx_push(&s_audio_tx, enc, (uint16_t)el)) {
+        s_stats.tx_drops++;
     }
     /* The transmit pump is left to the done callback / the receive task; this
      * runs in the audio ISR and must not start a DMA. */
@@ -645,23 +749,43 @@ void App_Stream_SendAudio(uint8_t type, const int16_t *pcm, size_t samples) {
 
 size_t App_Stream_ReadAudio(uint8_t type, int16_t *pcm, size_t samples) {
     AppStreamRxRing *r = rx_ring_for(type);
-    size_t           got = 0u;
+    uint16_t         head;
+    uint16_t         tail;
+    size_t           n;
+    size_t           first;
     uint32_t         base;
 
     if (r == 0 || pcm == 0 || samples == 0u) {
         return 0u;
     }
     base = Bsp_Irq_SaveAudio();
-    while (got < samples && r->tail != r->head) {
-        pcm[got++] = r->data[r->tail];
-        r->tail    = (uint16_t)((r->tail + 1u) & (APP_STREAM_RX_SAMPLES - 1u));
-    }
+    head = r->head;
+    tail = r->tail;
     Bsp_Irq_RestoreAudio(base);
 
-    if (got < samples) {
+    n = (uint16_t)((head - tail) & (APP_STREAM_RX_SAMPLES - 1u));
+    if (n > samples) {
+        n = samples;
+    }
+    if (n != 0u) {
+        first = APP_STREAM_RX_SAMPLES - tail;
+        if (first > n) {
+            first = n;
+        }
+        memcpy(pcm, &r->data[tail], sizeof(int16_t) * first);
+        if (n > first) {
+            memcpy(pcm + first, r->data, sizeof(int16_t) * (n - first));
+        }
+
+        base = Bsp_Irq_SaveAudio();
+        r->tail = (uint16_t)((tail + n) & (APP_STREAM_RX_SAMPLES - 1u));
+        Bsp_Irq_RestoreAudio(base);
+    }
+
+    if (n < samples) {
         s_stats.rx_underruns++;
     }
-    return got;
+    return n;
 }
 
 void App_Stream_GetStats(AppStreamStats *out) {

@@ -116,6 +116,22 @@ typedef struct {
     uint8_t high;
 } SdrCompressorRatioPreset;
 
+typedef struct {
+    float threshold_db;
+    float knee_db;
+    float makeup;
+    float th_low;
+    float th_high;
+    float x1;
+    float gate_c1;
+    float gate_c0;
+    float comp_c1;
+    float comp_c0;
+    float knee_c2;
+    float knee_c1;
+    float knee_c0;
+} SdrCompressorShape;
+
 static const SdrCompressorRatioPreset s_ratio_presets[] = {
     {  2u,  4u },
     {  4u,  8u },
@@ -140,9 +156,9 @@ static float s_high_state[SDR_COMPRESSOR_CROSSOVER_STAGES * 4u]
 static float s_low_buf[SDR_COMPRESSOR_WINDOW] __attribute__((aligned(32)));
 static float s_high_buf[SDR_COMPRESSOR_WINDOW] __attribute__((aligned(32)));
 
-static float band_curve_at(const SdrCompressorBand *b, float x, float t)
+static float band_curve_at(float ratio, float x, float t)
 {
-    float inv_ratio = 1.0f / b->ratio;
+    float inv_ratio = 1.0f / ratio;
     float th_low    = t - SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
     float th_high   = t + SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
 
@@ -158,20 +174,20 @@ static float band_curve_at(const SdrCompressorBand *b, float x, float t)
     return t + (x - t) * inv_ratio;
 }
 
-static float band_makeup(const SdrCompressorBand *b, float t)
+static float band_makeup(float ratio, float makeup_offset, float t)
 {
-    return (SDR_COMPRESSOR_UNITY_DB - t) * (1.0f - 1.0f / b->ratio) +
-           b->makeup_offset;
+    return (SDR_COMPRESSOR_UNITY_DB - t) * (1.0f - 1.0f / ratio) +
+           makeup_offset;
 }
 
-static float band_solve_knee(const SdrCompressorBand *b, float p)
+static float band_solve_knee(float ratio, float makeup_offset, float p)
 {
-    float inv_ratio = 1.0f / b->ratio;
+    float inv_ratio = 1.0f / ratio;
     float denom     = inv_ratio - SDR_COMPRESSOR_INV_RATIO_GATE;
     float bcoef     = 1.0f - inv_ratio;
     float t         = (p * (1.0f - SDR_COMPRESSOR_INV_RATIO_GATE) -
                        SDR_COMPRESSOR_UNITY_DB * bcoef -
-                       b->makeup_offset) / denom;
+                       makeup_offset) / denom;
     float th_low    = t - SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
 
     /* The closed form assumes the unity crossing is on the expander branch;
@@ -184,7 +200,8 @@ static float band_solve_knee(const SdrCompressorBand *b, float p)
     float hi = 0.0f;
     for (uint32_t i = 0u; i < 32u; i++) {
         float mid = 0.5f * (lo + hi);
-        float err = band_curve_at(b, p, mid) + band_makeup(b, mid) - p;
+        float err = band_curve_at(ratio, p, mid) +
+                    band_makeup(ratio, makeup_offset, mid) - p;
         if (err > 0.0f) {
             lo = mid;
         } else {
@@ -194,37 +211,65 @@ static float band_solve_knee(const SdrCompressorBand *b, float p)
     return 0.5f * (lo + hi);
 }
 
-static void band_set_threshold(SdrCompressorBand *b, float db)
+static void band_shape_calc(float ratio, float makeup_offset, float db,
+                            SdrCompressorShape *out)
 {
     float inv_ratio;
     float u;
     float knee_a;
     float t;
 
-    b->threshold_db = MIN(db, SDR_COMPRESSOR_UNITY_DB -
-                              SDR_COMPRESSOR_THRESHOLD_MARGIN_DB);
-    inv_ratio = 1.0f / b->ratio;
-    t         = band_solve_knee(b, b->threshold_db);
+    out->threshold_db = MIN(db, SDR_COMPRESSOR_UNITY_DB -
+                                   SDR_COMPRESSOR_THRESHOLD_MARGIN_DB);
+    inv_ratio = 1.0f / ratio;
+    t         = band_solve_knee(ratio, makeup_offset, out->threshold_db);
 
-    b->knee_db = t;
-    b->makeup  = band_makeup(b, t);
-    b->th_low  = t - SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
-    b->th_high = t + SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
+    out->knee_db = t;
+    out->makeup  = band_makeup(ratio, makeup_offset, t);
+    out->th_low  = t - SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
+    out->th_high = t + SDR_COMPRESSOR_KNEE_WIDTH_DB * 0.5f;
 
-    u          = (1.0f - SDR_COMPRESSOR_INV_RATIO_GATE) /
-                 (inv_ratio - SDR_COMPRESSOR_INV_RATIO_GATE);
-    b->x1      = b->th_low + u * SDR_COMPRESSOR_KNEE_WIDTH_DB;
-    knee_a     = (inv_ratio - SDR_COMPRESSOR_INV_RATIO_GATE) /
-                 (2.0f * SDR_COMPRESSOR_KNEE_WIDTH_DB);
+    u            = (1.0f - SDR_COMPRESSOR_INV_RATIO_GATE) /
+                   (inv_ratio - SDR_COMPRESSOR_INV_RATIO_GATE);
+    out->x1      = out->th_low + u * SDR_COMPRESSOR_KNEE_WIDTH_DB;
+    knee_a       = (inv_ratio - SDR_COMPRESSOR_INV_RATIO_GATE) /
+                   (2.0f * SDR_COMPRESSOR_KNEE_WIDTH_DB);
 
-    b->gate_c1 = SDR_COMPRESSOR_INV_RATIO_GATE;
-    b->gate_c0 = t * (1.0f - SDR_COMPRESSOR_INV_RATIO_GATE);
-    b->comp_c1 = inv_ratio;
-    b->comp_c0 = t * (1.0f - inv_ratio);
-    b->knee_c2 = knee_a;
-    b->knee_c1 = SDR_COMPRESSOR_INV_RATIO_GATE - 2.0f * knee_a * b->th_low;
-    b->knee_c0 = t * (1.0f - SDR_COMPRESSOR_INV_RATIO_GATE) +
-                 knee_a * b->th_low * b->th_low;
+    out->gate_c1 = SDR_COMPRESSOR_INV_RATIO_GATE;
+    out->gate_c0 = t * (1.0f - SDR_COMPRESSOR_INV_RATIO_GATE);
+    out->comp_c1 = inv_ratio;
+    out->comp_c0 = t * (1.0f - inv_ratio);
+    out->knee_c2 = knee_a;
+    out->knee_c1 = SDR_COMPRESSOR_INV_RATIO_GATE -
+                   2.0f * knee_a * out->th_low;
+    out->knee_c0 = t * (1.0f - SDR_COMPRESSOR_INV_RATIO_GATE) +
+                   knee_a * out->th_low * out->th_low;
+}
+
+static void band_apply_shape(SdrCompressorBand *b,
+                             const SdrCompressorShape *shape)
+{
+    b->threshold_db = shape->threshold_db;
+    b->knee_db      = shape->knee_db;
+    b->makeup       = shape->makeup;
+    b->th_low       = shape->th_low;
+    b->th_high      = shape->th_high;
+    b->x1           = shape->x1;
+    b->gate_c1      = shape->gate_c1;
+    b->gate_c0      = shape->gate_c0;
+    b->comp_c1      = shape->comp_c1;
+    b->comp_c0      = shape->comp_c0;
+    b->knee_c2      = shape->knee_c2;
+    b->knee_c1      = shape->knee_c1;
+    b->knee_c0      = shape->knee_c0;
+}
+
+static void band_set_threshold(SdrCompressorBand *b, float db)
+{
+    SdrCompressorShape shape;
+
+    band_shape_calc(b->ratio, b->makeup_offset, db, &shape);
+    band_apply_shape(b, &shape);
 }
 
 static void band_update_noise(SdrCompressorBand *b, float rms_smooth,
@@ -554,16 +599,23 @@ void Sdr_Compressor_Init(void)
 
 void Sdr_Compressor_SetRatio(uint8_t ratio)
 {
-    uint32_t key;
-    float    low_ratio;
-    float    high_ratio;
+    uint32_t           key;
+    float              low_ratio;
+    float              high_ratio;
+    SdrCompressorShape low_shape;
+    SdrCompressorShape high_shape;
+
+    ratio_map(ratio, &low_ratio, &high_ratio);
+    band_shape_calc(low_ratio, s_comp.low.makeup_offset,
+                    s_comp.low.threshold_db, &low_shape);
+    band_shape_calc(high_ratio, s_comp.high.makeup_offset,
+                    s_comp.high.threshold_db, &high_shape);
 
     key = Bsp_Irq_SaveAudio();
-    ratio_map(ratio, &low_ratio, &high_ratio);
     s_comp.low.ratio  = low_ratio;
     s_comp.high.ratio = high_ratio;
-    band_set_threshold(&s_comp.low, s_comp.low.threshold_db);
-    band_set_threshold(&s_comp.high, s_comp.high.threshold_db);
+    band_apply_shape(&s_comp.low, &low_shape);
+    band_apply_shape(&s_comp.high, &high_shape);
     Bsp_Irq_RestoreAudio(key);
 }
 

@@ -53,7 +53,9 @@ _Static_assert((SDR_SPECTRUM_IQ_BUF_FLOATS &
                 (SDR_SPECTRUM_IQ_BUF_FLOATS - 1u)) == 0u,
                "spectrum ring size must be a power of two");
 /* The ring holds the newest samples: at least two maximum windows so the
- * zero-padded warm-up window never aliases the samples it is built from. */
+ * zero-padded warm-up window never aliases the samples it is built from, and so
+ * a window copied out after the write counter snapshot cannot be overwritten
+ * by the I2S writer before the copy finishes. */
 _Static_assert(SDR_SPECTRUM_IQ_BUF_FLOATS >= SDR_SPECTRUM_FFT_SIZE_MAX * 4u,
                "spectrum ring must hold two maximum windows");
 /* Keep the raw read one I2S block behind the FPGA write index so the last,
@@ -409,10 +411,12 @@ static void iq_ring_write(float i, float q) {
     s_iq_w += 2u;
 }
 
-/* Copy the newest `floats` ring floats into dst, wrapping through the ring.
- * Caller guarantees s_iq_w >= floats and masks the appender. */
-static void iq_ring_read_last(float *dst, uint32_t floats) {
-    uint32_t start = (s_iq_w - floats) & (SDR_SPECTRUM_IQ_BUF_FLOATS - 1u);
+/* Copy the newest `floats` ring floats ending at the snapshot position `w`
+ * into dst, wrapping through the ring. The ring margin covers the copy against
+ * concurrent writes; the caller passes a write counter captured under the
+ * audio mask. */
+static void iq_ring_read_last(float *dst, uint32_t w, uint32_t floats) {
+    uint32_t start = (w - floats) & (SDR_SPECTRUM_IQ_BUF_FLOATS - 1u);
     uint32_t first = SDR_SPECTRUM_IQ_BUF_FLOATS - start;
 
     if (first > floats) {
@@ -766,32 +770,35 @@ static void spectrum_calc_event(void) {
             }
         }
     } else if (s_tx_mode) {
+        uint32_t w;
+
         key = Bsp_Irq_SaveAudio();
-        publish = s_iq_w >= floats;
-        if (publish) {
-            iq_ring_read_last(s_fft_buf, floats);
-        }
+        w = s_iq_w;
+        publish = w >= floats;
         Bsp_Irq_RestoreAudio(key);
+        if (publish) {
+            iq_ring_read_last(s_fft_buf, w, floats);
+        }
     } else {
         DrvFpgaRawEpoch epoch;
-        uint32_t        avail;
+        uint32_t        w;
         bool            valid;
 
         key = Bsp_Irq_SaveAudio();
-        avail = s_iq_w;
-        if (avail >= floats) {
-            full  = true;
-            avail = floats;
-            iq_ring_read_last(s_fft_buf, floats);
-        } else {
-            full = false;
-            memset(s_fft_buf, 0, sizeof(float) * (floats - avail));
-            iq_ring_read_last(s_fft_buf + (floats - avail), avail);
-        }
+        w = s_iq_w;
         Drv_Fpga_GetRawEpoch(&epoch);
         valid = (epoch.generation == s_raw_gen_seen);
         Bsp_Irq_RestoreAudio(key);
-
+        if (w >= floats) {
+            full = true;
+            iq_ring_read_last(s_fft_buf, w, floats);
+        } else {
+            full = false;
+            memset(s_fft_buf, 0, sizeof(float) * (floats - w));
+            if (w != 0u) {
+                iq_ring_read_last(s_fft_buf + (floats - w), w, w);
+            }
+        }
         publish = valid;
     }
 

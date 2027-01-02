@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "bsp_irq.h"
 #include "bsp_uart.h"
@@ -87,15 +88,26 @@ static void log_pump(void) {
 }
 
 static void log_push(const char *data, size_t len) {
-    uint32_t irq = Bsp_Irq_SaveLow();
-    for (size_t i = 0; i < len; i++) {
-        uint16_t next = (uint16_t)((s_log.head + 1) & BSP_LOG_RING_MASK);
-        if (next == s_log.tail) {
-            s_dropped += len - i;
-            break;
+    uint32_t irq  = Bsp_Irq_SaveLow();
+    uint16_t head = s_log.head;
+    uint16_t tail = s_log.tail;
+    uint16_t free = (uint16_t)((tail - head - 1u) & BSP_LOG_RING_MASK);
+    size_t   take = len < free ? len : free;
+
+    if (len > take) {
+        s_dropped += len - take;
+    }
+    if (take != 0u) {
+        uint16_t first = (uint16_t)(BSP_LOG_RING_SIZE - head);
+
+        if (first > take) {
+            first = (uint16_t)take;
         }
-        s_log.ring[s_log.head] = (uint8_t)data[i];
-        s_log.head = next;
+        memcpy(&s_log.ring[head], data, first);
+        if (take > first) {
+            memcpy(s_log.ring, data + first, take - first);
+        }
+        s_log.head = (uint16_t)((head + take) & BSP_LOG_RING_MASK);
     }
     Bsp_Irq_RestoreLow(irq);
     log_pump();
