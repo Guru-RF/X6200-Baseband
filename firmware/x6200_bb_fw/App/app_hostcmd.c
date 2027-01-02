@@ -44,9 +44,9 @@ int App_HostCmd_CalibSave(void) {
      * same lock so the EEPROM image is a coherent block. */
     DrvNvramCalib snap;
 
-    uint32_t basepri = Bsp_Irq_SaveLow();
+    uint32_t basepri = Bsp_Irq_SaveAudio();
     snap = *App_Nvram_Calib();
-    Bsp_Irq_RestoreLow(basepri);
+    Bsp_Irq_RestoreAudio(basepri);
 
     const int rc = Drv_Nvram_CalibSave(&snap);
     if (rc != 0) {

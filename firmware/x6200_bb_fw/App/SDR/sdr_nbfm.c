@@ -132,14 +132,14 @@ static void design_audio_filter(void) {
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
     if (s_state.radio_mode != evt->mode) {
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         if (s_state.radio_mode == APP_RADIO_MODE_TX) {
             s_pending.reset_tx = true;
         } else if (s_state.radio_mode == APP_RADIO_MODE_RX) {
             s_pending.reset_rx = true;
         }
         s_pending.reset_metric = true;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     }
     s_state.radio_mode = evt->mode;
 }
@@ -172,10 +172,10 @@ static void nbfm_apply_band(const SdrRxCfg *cfg) {
         return;
     }
 
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
     s_state.band = band;
     s_pending.reset_rx = true;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
@@ -191,10 +191,10 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
     bool new_nfm = cfg->rx_mode == SDR_MOD_NFM;
 
     if (old_nfm != new_nfm) {
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         s_pending.reset_rx = true;
         s_pending.reset_metric = true;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     }
     s_state.rx_mode = cfg->rx_mode;
 }

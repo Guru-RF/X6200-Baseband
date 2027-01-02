@@ -76,9 +76,9 @@ int App_Nvram_CalibWrite(uint16_t off, const uint8_t *src, size_t len) {
         return -1;
     }
 
-    uint32_t basepri = Bsp_Irq_SaveLow();
+    uint32_t basepri = Bsp_Irq_SaveAudio();
     memcpy((uint8_t *)&s_calib + off, src, len);
-    Bsp_Irq_RestoreLow(basepri);
+    Bsp_Irq_RestoreAudio(basepri);
     return 0;
 }
 

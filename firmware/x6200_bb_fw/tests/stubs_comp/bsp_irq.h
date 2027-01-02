@@ -6,3 +6,5 @@ static inline uint32_t Bsp_Irq_Save(void) { return 0u; }
 static inline void Bsp_Irq_Restore(uint32_t k) { (void)k; }
 static inline uint32_t Bsp_Irq_SaveLow(void) { return 0u; }
 static inline void Bsp_Irq_RestoreLow(uint32_t k) { (void)k; }
+static inline uint32_t Bsp_Irq_SaveAudio(void) { return 0u; }
+static inline void Bsp_Irq_RestoreAudio(uint32_t k) { (void)k; }

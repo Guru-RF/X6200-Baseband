@@ -276,7 +276,7 @@ void Sdr_Resample_SetRates(uint32_t src_rate_hz, uint32_t dst_rate_hz)
         count = dst_idx - src_idx;
     }
 
-    key     = Bsp_Irq_SaveLow();
+    key     = Bsp_Irq_SaveAudio();
     changed = (s_src_hz != src_rate_hz) ||
               (s_dst_hz != dst_rate_hz);
 
@@ -294,7 +294,7 @@ void Sdr_Resample_SetRates(uint32_t src_rate_hz, uint32_t dst_rate_hz)
     s_count       = count;
     s_src_hz      = src_rate_hz;
     s_dst_hz      = dst_rate_hz;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     /*
      * The filter-state fill stays in the I2S DMA ISR but runs outside the

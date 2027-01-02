@@ -318,10 +318,10 @@ static void hostlink_ext_task(void) {
     if (s_cmd_words_dirty) {
         uint32_t snapshot[HOSTLINK_EXT_CMD_WORDS];
         bool     coupled_changed = false;
-        uint32_t basepri = Bsp_Irq_SaveLow();
+        uint32_t basepri = Bsp_Irq_SaveAudio();
         memcpy(snapshot, s_cmd_words_rx, sizeof(snapshot));
         s_cmd_words_dirty = false;
-        Bsp_Irq_RestoreLow(basepri);
+        Bsp_Irq_RestoreAudio(basepri);
 
         for (uint32_t i = 0; i < HOSTLINK_EXT_CMD_WORDS; ++i) {
             if (snapshot[i] == s_cmd_words_shadow[i]) {

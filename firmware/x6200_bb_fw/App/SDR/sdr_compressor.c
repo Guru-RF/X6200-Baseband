@@ -513,9 +513,9 @@ static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
     if (evt->mode != APP_RADIO_MODE_TX && s_radio_mode != evt->mode) {
         /* Reset after TX end */
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         reset();
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     }
     s_radio_mode = evt->mode;
 }
@@ -558,13 +558,13 @@ void Sdr_Compressor_SetRatio(uint8_t ratio)
     float    low_ratio;
     float    high_ratio;
 
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     ratio_map(ratio, &low_ratio, &high_ratio);
     s_comp.low.ratio  = low_ratio;
     s_comp.high.ratio = high_ratio;
     band_set_threshold(&s_comp.low, s_comp.low.threshold_db);
     band_set_threshold(&s_comp.high, s_comp.high.threshold_db);
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void Sdr_Compressor_Process(float *audio, uint32_t size)
@@ -619,11 +619,11 @@ void Sdr_Compressor_GetStats(SdrCompressorStats *out)
         return;
     }
 
-    irq = Bsp_Irq_SaveLow();
+    irq = Bsp_Irq_SaveAudio();
     out->rms_in_db  = s_comp.low.rms_in_db;
     out->rms_out_db = s_comp.low.rms_out_db;
     out->applied_db = s_comp.low.applied_db;
     out->threshold  = s_comp.low.threshold_db;
     out->enabled    = s_comp.enabled;
-    Bsp_Irq_RestoreLow(irq);
+    Bsp_Irq_RestoreAudio(irq);
 }

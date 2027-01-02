@@ -91,7 +91,7 @@ static uint32_t          s_raw_r_total;
 static uint32_t          s_raw_gen_seen;
 static bool              s_raw_ready;
 /* TX mode: the raw ring is not read; the DMA-side AppendTx fills s_iq_buf with
- * the generated TX signal instead. Set/cleared under Bsp_Irq_SaveLow. */
+ * the generated TX signal instead. Set/cleared under Bsp_Irq_SaveAudio. */
 static volatile bool     s_tx_mode;
 static volatile bool     s_resync_pending;
 
@@ -288,13 +288,13 @@ static void zoom_reconfigure(void) {
         return;
     }
 
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     zoom_reset_stages(0u, SDR_SPECTRUM_ZOOM_MAX_STAGES);
     s_zoom_active = want;
     acquisition_reset_locked();
     s_noise_skip  = SDR_SPECTRUM_NOISE_SKIP_FRAMES;
     s_noise_warm  = false;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     update_filters();
 }
@@ -345,12 +345,12 @@ int Sdr_Spectrum_SetFftSize(uint16_t n) {
     /* The accumulator and the noise statistics were gathered at the previous
      * window length; drop them. The zoom cascade input rate is unchanged, so
      * its IIR state is kept. */
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     s_fft_size   = n;
     acquisition_reset_locked();
     s_noise_skip = SDR_SPECTRUM_NOISE_SKIP_FRAMES;
     s_noise_warm = false;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     hann_window_generate(n);
     arm_cfft_init_f32(&s_cfft, n);
@@ -368,17 +368,17 @@ uint8_t Sdr_Spectrum_Get_Bw_Exp(void) {
 }
 
 void Sdr_Spectrum_NotifyRetune(void) {
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     s_noise_hold = SDR_SPECTRUM_NOISE_RETUNE_FRAMES;
     if (!s_tx_mode) {
         acquisition_reset_locked();
     }
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void Sdr_Spectrum_SetTxMode(bool tx) {
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     s_tx_mode = tx;
     acquisition_reset_locked();
@@ -391,7 +391,7 @@ void Sdr_Spectrum_SetTxMode(bool tx) {
         zoom_reset_stages(0u, SDR_SPECTRUM_ZOOM_MAX_STAGES);
         s_resync_pending = true;
     }
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     /* Zoom is RX/CW-only, so entering or leaving TX changes the effective stage
      * count. Recompute the bin mapping with the new effective fftdec and zoom. */
@@ -742,13 +742,13 @@ static void spectrum_calc_event(void) {
     if (!s_tx_mode && s_zoom_active == 0u) {
         uint32_t generation;
 
-        key = Bsp_Irq_SaveLow();
+        key = Bsp_Irq_SaveAudio();
         publish    = s_burst.ready;
         generation = s_burst.generation;
         if (publish) {
             s_burst.ready = false;
         }
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
 
         if (publish) {
             DrvFpgaRawEpoch epoch;
@@ -766,18 +766,18 @@ static void spectrum_calc_event(void) {
             }
         }
     } else if (s_tx_mode) {
-        key = Bsp_Irq_SaveLow();
+        key = Bsp_Irq_SaveAudio();
         publish = s_iq_w >= floats;
         if (publish) {
             iq_ring_read_last(s_fft_buf, floats);
         }
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     } else {
         DrvFpgaRawEpoch epoch;
         uint32_t        avail;
         bool            valid;
 
-        key = Bsp_Irq_SaveLow();
+        key = Bsp_Irq_SaveAudio();
         avail = s_iq_w;
         if (avail >= floats) {
             full  = true;
@@ -790,7 +790,7 @@ static void spectrum_calc_event(void) {
         }
         Drv_Fpga_GetRawEpoch(&epoch);
         valid = (epoch.generation == s_raw_gen_seen);
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
 
         publish = valid;
     }
@@ -813,13 +813,13 @@ static void Sdr_Spectrum_Task(void) {
     if (s_tx_mode || s_zoom_active > 0u) {
         App_Scheduler_Notify(APP_SCHED_EV_SPECTRUM_CALC);
     } else {
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
 
         if (!s_burst.armed && !s_burst.ready) {
             s_burst.filled = 0u;
             s_burst.armed  = true;
         }
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     }
 
     BSP_PROF_SECTION_END(BSP_PROF_SECTION_SPECTRUM, prof_start);

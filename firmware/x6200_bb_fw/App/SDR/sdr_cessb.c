@@ -155,10 +155,10 @@ static void on_tx_cfg(const SdrTxCfg *cfg, void *user)
     if (cfg->tx_mode == c->tx_mode) {
         return;
     }
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     c->tx_mode       = cfg->tx_mode;
     c->reset_pending = true;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 /* Runs in the main loop; the latch is consumed at the next block boundary. */
@@ -171,9 +171,9 @@ static void on_rx_tx(const AppEventRxTxEvent *evt, void *user)
     if (evt->mode == APP_RADIO_MODE_TX) {
         return;
     }
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     c->reset_pending = true;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void Sdr_Cessb_Init(uint32_t low_hz, uint32_t high_hz)
@@ -255,11 +255,11 @@ void Sdr_Cessb_SetParams(bool on, float level_db)
         level_db = SDR_CESSB_MAX_LEVEL_DB;
     }
 
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     c->on_req         = on;
     c->level_req      = level_db;
     c->params_pending = true;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void Sdr_Cessb_SetBand(uint32_t low_hz, uint32_t high_hz)
@@ -287,14 +287,14 @@ void Sdr_Cessb_SetBand(uint32_t low_hz, uint32_t high_hz)
     band_sin = sinf(d);
 
     was_bypass = c->bypass_req;
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     c->coeffs1_req   = sdr_cessb_coeffs[row];
     c->coeffs2_req   = sdr_cessb_coeffs[row2];
     c->band_cos_req  = band_cos;
     c->band_sin_req  = band_sin;
     c->bypass_req    = bypass;
     c->band_pending  = true;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     if (bypass && !was_bypass) {
         LOG_WARN("width %u Hz below %u Hz, correction bypassed",

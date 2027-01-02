@@ -91,7 +91,7 @@ void Bsp_I2c2_Abort(void) {
     if (!s_x2.busy) {
         return;
     }
-    uint32_t basepri = Bsp_Irq_SaveLow();
+    uint32_t basepri = Bsp_Irq_SaveAudio();
     s_x2.busy = false;
     s_x2.done = 0;
     s_x2.ctx  = 0;
@@ -99,7 +99,7 @@ void Bsp_I2c2_Abort(void) {
     HAL_NVIC_ClearPendingIRQ(I2C2_EV_IRQn);
     HAL_NVIC_ClearPendingIRQ(I2C2_ER_IRQn);
     MX_I2C2_Init();
-    Bsp_Irq_RestoreLow(basepri);
+    Bsp_Irq_RestoreAudio(basepri);
 }
 
 /* Master IT completion: the pointer write finished, start the read phase (if

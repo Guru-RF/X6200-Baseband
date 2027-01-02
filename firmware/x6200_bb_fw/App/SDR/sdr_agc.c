@@ -110,8 +110,8 @@ static float    s_input[SDR_AGC_BLOCK_SIZE] __attribute__((aligned(32)));
 static uint32_t s_group;
 
 /* Configuration published to the audio ISR. Writes are protected by masking
- * interrupts with Bsp_Irq_SaveLow(); the processing side runs in the audio
- * callback (I2S DMA, priority 1) and only reads these fields. Bsp_Irq_SaveLow()
+ * interrupts with Bsp_Irq_SaveAudio(); the processing side runs in the audio
+ * callback (I2S DMA, priority 2) and only reads these fields. Bsp_Irq_SaveAudio()
  * is enough: the FPGA PE10 tick runs at priority 0 and never touches AGC
  * state, so it must not be held off while a configuration is published. */
 static bool                  s_agc_enabled;
@@ -304,11 +304,11 @@ static void agc_configure(SdrModulation modulation, SdrAgcMode mode)
         lookahead = 0u;
     }
 
-    basepri = Bsp_Irq_SaveLow();
+    basepri = Bsp_Irq_SaveAudio();
 
     if (enabled == s_agc_enabled &&
         (!enabled || (timing == s_timing_cur && auto_timing == s_auto_timing))) {
-        Bsp_Irq_RestoreLow(basepri);
+        Bsp_Irq_RestoreAudio(basepri);
         return;
     }
 
@@ -373,7 +373,7 @@ static void agc_configure(SdrModulation modulation, SdrAgcMode mode)
         s_fade_bypass    = false;
     }
 
-    Bsp_Irq_RestoreLow(basepri);
+    Bsp_Irq_RestoreAudio(basepri);
 }
 
 static void on_rx_cfg(const SdrRxCfg *cfg, void *user)
@@ -466,9 +466,9 @@ void Sdr_AGC_SetNoiseDeltaDb(float db)
         db = 50.0f;
     }
 
-    basepri = Bsp_Irq_SaveLow();
+    basepri = Bsp_Irq_SaveAudio();
     s_noise_delta_db = db;
-    Bsp_Irq_RestoreLow(basepri);
+    Bsp_Irq_RestoreAudio(basepri);
 }
 
 bool Sdr_AGC_IsEnabled(void)
@@ -483,12 +483,12 @@ float Sdr_AGC_Get_Off_Gain_Lin(void)
 
 void Sdr_AGC_ResetStats(void)
 {
-    uint32_t basepri = Bsp_Irq_SaveLow();
+    uint32_t basepri = Bsp_Irq_SaveAudio();
 
     s_auto.delay_count = 0u;
     s_auto.latch_min_db = s_auto.fast.gain_db;
 
-    Bsp_Irq_RestoreLow(basepri);
+    Bsp_Irq_RestoreAudio(basepri);
 }
 
 void Sdr_AGC_Process(float *samples, uint32_t size)

@@ -145,7 +145,7 @@ static void reset_bpf(void) {
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
     bool mode_changed = evt->mode != s_state.radio_mode;
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     if (evt->mode == APP_RADIO_MODE_RX) {
         // Leaving TX
@@ -154,7 +154,7 @@ static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     if (mode_changed) {
         s_pending.reset_mic_eq = true;
     }
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
     s_state.radio_mode = evt->mode;
 }
 
@@ -206,27 +206,27 @@ void Sdr_Tx_SetFilterFreq(uint32_t low_hz, uint32_t high_hz)
         return;
     }
 
-    key           = Bsp_Irq_SaveLow();
+    key           = Bsp_Irq_SaveAudio();
     s_filter_busy = true;
     shadow_id     = s_filter_id ^ 1u;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     if (!tx_design_bpf(shadow_id, low_hz, high_hz)) {
         LOG_WARN("TX filter design failed (%u..%u Hz), keeping %u..%u",
                  (unsigned)low_hz, (unsigned)high_hz,
                  (unsigned)s_filter_low_hz, (unsigned)s_filter_high_hz);
-        key = Bsp_Irq_SaveLow();
+        key = Bsp_Irq_SaveAudio();
         s_filter_busy = false;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         return;
     }
 
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     s_filter_busy           = false;
     s_pending.filter_switch = true;
     s_filter_low_hz         = low_hz;
     s_filter_high_hz        = high_hz;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     Sdr_Cessb_SetBand(low_hz, high_hz);
 }

@@ -107,7 +107,7 @@ void Sdr_AudioEq_SetProfile(SdrAudioEqProfile profile, bool enabled,
         }
     }
 
-    key        = Bsp_Irq_SaveLow();
+    key        = Bsp_Irq_SaveAudio();
     was_active = s_profiles[profile].active;
     memcpy(s_profiles[profile].coeffs, coeffs, sizeof(coeffs));
     s_profiles[profile].active = enabled && any;
@@ -115,7 +115,7 @@ void Sdr_AudioEq_SetProfile(SdrAudioEqProfile profile, bool enabled,
         arm_fill_f32(0.0f, s_profiles[profile].state,
                      SDR_AUDIO_EQ_BAND_COUNT * 4);
     }
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void Sdr_AudioEq_Reset(SdrAudioEqProfile profile) {
@@ -125,10 +125,10 @@ void Sdr_AudioEq_Reset(SdrAudioEqProfile profile) {
         return;
     }
 
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     arm_fill_f32(0.0f, s_profiles[profile].state,
                  SDR_AUDIO_EQ_BAND_COUNT * 4);
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void Sdr_AudioEq_Process(SdrAudioEqProfile profile, float *samples,
