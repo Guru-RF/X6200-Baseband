@@ -14,3 +14,5 @@ test_telemetry
 tx_chain_harness
 tx_chain_harness_nocorr
 test_tx_latch
+test_limiter
+limiter_harness

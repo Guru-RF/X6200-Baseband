@@ -7,6 +7,7 @@
 #include "bsp_irq.h"
 #include "drv_codec.h"
 #include "sdr_iir.h"
+#include "sdr_limiter.h"
 #include "sdr_spectrum.h"
 #include "app_event.h"
 
@@ -33,6 +34,8 @@ static arm_biquad_casd_df1_inst_f32 s_audio_filter_inst;
 static float s_audio_filter_state[SDR_AM_FILTER_NUM_STAGES * 4];
 
 static Sdr_DC_Filter s_dc;
+
+static float s_tx_audio[SDR_AM_TX_BLOCK_SIZE];
 
 /* Squelch metric: carrier level (the DC the demod removes) vs the audio-domain
  * noise. Updated once per demod block, read in the same ISR pass. */
@@ -336,9 +339,12 @@ void Sdr_AM_Mod(const float *audio, Sdr_IQ_Data *data) {
     }
     apply_pending();
 
+    arm_copy_f32(audio, s_tx_audio, data->size);
+    Sdr_Limiter_Process(s_tx_audio, data->size);
+
     float k = 0.5f;
     for (size_t n = 0; n < data->size; n++) {
-        data->i[n] = k * audio[n] + k;
+        data->i[n] = k * s_tx_audio[n] + k;
         data->q[n] = 0.0f;
     }
 }

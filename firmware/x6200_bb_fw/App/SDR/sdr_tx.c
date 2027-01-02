@@ -79,7 +79,6 @@ static uint32_t s_filter_low_hz  = SDR_TX_FILTER_LOW_DEFAULT_HZ;
 static uint32_t s_filter_high_hz = SDR_TX_FILTER_HIGH_DEFAULT_HZ;
 
 static SdrSoftClipperConfig s_clipper_voice_cfg;
-static SdrSoftClipperConfig s_clipper_am_cfg;
 
 static float s_audio_bpf[DRV_CODEC_BLOCK_FRAMES] __attribute__((aligned(32)));
 static float s_audio_dsp[SDR_AUDIO_BLOCK_24K] __attribute__((aligned(32)));
@@ -180,8 +179,6 @@ void Sdr_Tx_Init(void)
 
     // Soft clip voice
     Sdr_SoftClipper_Setup(&s_clipper_voice_cfg, 1.26f, 1.41f, false);
-    // Asymmetric clipper for AM
-    Sdr_SoftClipper_Setup(&s_clipper_am_cfg, 0.95f, 1.0f, true);
 
     if (App_Event_SubscribeRxTx(on_rx_tx, NULL)) {
         LOG_ERROR("App_Event_SubscribeRxTx failed");
@@ -360,7 +357,6 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
     case SDR_MOD_SAM:
         /* Amplitude after compressor and voice clipper can be up to +3 dB above 0 */
         arm_scale_f32(audio_dsp, 0.707f, audio_dsp, audio_n);
-        Sdr_SoftClipper_Process(&s_clipper_am_cfg, audio_dsp, audio_dsp, n);
         Sdr_AM_Mod(audio_dsp, &iq);
         break;
         case SDR_MOD_NFM:

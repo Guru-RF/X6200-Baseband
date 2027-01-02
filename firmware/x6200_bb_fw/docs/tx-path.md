@@ -93,23 +93,33 @@ per-band gains and the enable flag.
 
 ## Microphone phase rotation and compression
 
-The microphone input first passes through a fixed all-pass phase rotator, then
-a two-band voice compressor/expander, the five-band microphone equalizer and a
-voice soft clipper before modulation. The rotator shifts the phase across the voice band so the waveform
-peaks become more symmetric around DC before compression. The compressor
-splits the signal at a fixed crossover, raises the average loudness of voice
-for a given peak level, and expands quiet passages so background noise is
-gated. Each band has its own level detector, gain smoothing and threshold, and
-the expander threshold follows the measured background noise floor so the gate
-adapts to the room without a manual adjustment. A steady tone looks like noise
-too, so the threshold may rise at most 6 dB above its default, which keeps a
-tone at -20 dBFS or louder within 6 dB of its level; it may fall at most 30 dB
-below. During digital silence, such as a pause in the host's `TXIN` stream, it
-returns to the default. The host can enable or disable the compressor and select
-the compression ratio. Host and USB line-in audio bypass the rotator, the
-compressor, the microphone equalizer and the voice clipper; `TXIN` passes
-through them in every mode, `-D` modes included. The AM/SAM path still applies its own asymmetric modulator
-clipper.
+The microphone input first passes through a fixed all-pass phase rotator, then a
+two-band voice compressor/expander, the five-band microphone equalizer and a
+voice soft clipper before modulation. The rotator shifts the phase across the
+voice band so the waveform peaks become more symmetric around DC before
+compression. The compressor splits the signal at a fixed crossover, raises the
+average loudness of voice for a given peak level, and expands quiet passages so
+background noise is gated. Each band has its own level detector, gain smoothing
+and threshold, and the expander threshold follows the measured background noise
+floor so the gate adapts to the room without a manual adjustment. A steady tone
+looks like noise too, so the threshold may rise at most 6 dB above its default,
+which keeps a tone at -20 dBFS or louder within 6 dB of its level; it may fall
+at most 30 dB below. During digital silence, such as a pause in the host's
+`TXIN` stream, it returns to the default. The host can enable or disable the
+compressor and select the compression ratio. Host and USB line-in audio bypass
+the rotator, the compressor, the microphone equalizer and the voice clipper;
+`TXIN` passes through them in every mode, `-D` modes included. The voice clipper
+is the only peak control in front of CESSB, which shapes the envelope itself.
+
+## Peak limiter for AM and FM
+
+AM, SAM and narrow FM end in a look-ahead peak limiter: in AM in front of the
+modulator, in FM after pre-emphasis and the DC block, where the peaks grow back.
+It sees a peak 2.7 ms before it has to pass it on, lowers the gain over 2 ms,
+holds it for 50 ms and lets it up over 100 ms, so neither the AM depth nor the FM
+deviation goes past full scale and the limiting stays out of the neighbouring
+channels. It works for every source: microphone, line-ins and `TXIN`. It does not
+run in SSB.
 
 ## Controlled-envelope SSB (CESSB)
 

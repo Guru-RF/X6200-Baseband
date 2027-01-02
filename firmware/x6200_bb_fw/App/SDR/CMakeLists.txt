@@ -25,6 +25,7 @@ target_sources(App PRIVATE
     sdr_compressor.c
     sdr_phase_rotator.c
     sdr_soft_clipper.c
+    sdr_limiter.c
     sdr_notch.c
     sdr_nb.c
     sdr_two_tone.c

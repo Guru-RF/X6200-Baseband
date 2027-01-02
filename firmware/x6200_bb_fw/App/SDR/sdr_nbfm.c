@@ -10,6 +10,7 @@
 #include "sdr_nbfm_filters.h"
 #include "app_event.h"
 #include "sdr_iir.h"
+#include "sdr_limiter.h"
 #include "sdr_spectrum.h"
 #include "sdr_squelch_filters.h"
 
@@ -84,6 +85,7 @@ static float s_filter_audio_coeffs[SDR_NBFM_FILTER_NUM_STAGES * 5];
 static float s_filter_audio_state[SDR_NBFM_FILTER_NUM_STAGES * 4];
 
 static float s_tx_angles[SDR_NBFM_BLOCK_SIZE];
+static float s_tx_audio[SDR_NBFM_BLOCK_SIZE];
 
 /* Squelch metric: HPF 3.5 kHz on the k-scaled discriminator output, before
  * emphasis and DC block. Updated once per demod block, read in the same ISR
@@ -324,8 +326,11 @@ void Sdr_NBFM_Mod(const float *audio, Sdr_IQ_Data *data) {
         if (bc->emphasis) {
             v = first_order_iir(&pre, v);
         }
-        v = Sdr_DC_Filter_Apply(&s_tx_dc, v);
-        last_phase += k * v;
+        s_tx_audio[i] = Sdr_DC_Filter_Apply(&s_tx_dc, v);
+    }
+    Sdr_Limiter_Process(s_tx_audio, data->size);
+    for (size_t i = 0; i < data->size; i++) {
+        last_phase += k * s_tx_audio[i];
         /* The per-sample step is bounded below pi, so one wrap keeps the
          * accumulator small without an unbounded reduction loop. */
         if (last_phase >= (float)M_PI) {
