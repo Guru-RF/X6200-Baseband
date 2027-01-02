@@ -255,6 +255,12 @@ typedef struct {
     float    wpm_abs_sum;
     unsigned noise_cases;
     unsigned noise_chars;
+    unsigned trans_cases;
+    float    trans_retune_ms_sum;
+    unsigned trans_expected_chars;
+    unsigned trans_slow_errors;
+    unsigned trans_first4_errors;
+    unsigned trans_first4_chars;
 } MetricStats;
 
 static const char *morse_for_char(char ch) {
@@ -437,6 +443,93 @@ static void run_metric_case(const MetricCase *mc, MetricStats *stats) {
     }
 }
 
+static void run_transition_case(const char *name, float fast_wpm,
+                                float slow_wpm, float snr_db,
+                                float threshold_db, const char *slow_text,
+                                MetricStats *stats) {
+    static float sig_i[TEST_SAMPLES_MAX];
+    static float sig_q[TEST_SAMPLES_MAX];
+    const size_t cap = sizeof(sig_i) / sizeof(sig_i[0]);
+    const uint32_t slow_band = (uint32_t)lroundf(slow_wpm * 0.1f);
+    size_t pos = 0u;
+    size_t slow_pos;
+    size_t before_len;
+    char   before[64];
+    char   after[64];
+    const char *slow_part;
+    char   stripped[METRIC_STR_MAX];
+    char   expected[METRIC_STR_MAX];
+    size_t errors;
+    size_t first4_errors = 0u;
+    size_t first4_chars = 0u;
+    uint32_t last_out = 0u;
+    float  wpm_before;
+    float  retune_ms;
+
+    s_seed = 0x12345678u;
+    s_noise_amp = METRIC_AMP * sqrtf(6.0f / powf(10.0f, snr_db * 0.1f));
+    start_decoder(threshold_db);
+
+    pos = append_gap(sig_i, sig_q, pos, cap, TEST_IN_RATE / 2u);
+    if (fast_wpm > 0.0f) {
+        pos = append_message(sig_i, sig_q, pos, cap, 0.0f, METRIC_AMP,
+                             fast_wpm, "CQ DE TEST", 1.0f, 1.0f, 1.0f);
+        pos = append_gap(sig_i, sig_q, pos, cap, TEST_IN_RATE);
+    } else {
+        pos = append_gap(sig_i, sig_q, pos, cap, 2u * TEST_IN_RATE);
+    }
+    slow_pos = pos;
+    pos = append_message(sig_i, sig_q, pos, cap, 0.0f, METRIC_AMP,
+                         slow_wpm, slow_text, 1.0f, 1.0f, 1.0f);
+    pos = append_gap(sig_i, sig_q, pos, cap, 2u * TEST_IN_RATE);
+
+    feed_samples(sig_i, sig_q, slow_pos);
+    get_text(before, sizeof(before));
+    before_len = strlen(before);
+    wpm_before = Sdr_CwDecoder_GetWpm();
+
+    for (size_t off = slow_pos; off + TEST_BLOCK <= pos; off += TEST_BLOCK) {
+        Sdr_IQ_Data iq = {
+            .i = sig_i + off,
+            .q = sig_q + off,
+            .size = TEST_BLOCK,
+        };
+        float wpm_now;
+
+        Sdr_CwDecoder_FeedIq(&iq);
+        drain_events();
+        wpm_now = Sdr_CwDecoder_GetWpm();
+        if (fabsf(wpm_now - slow_wpm) > (float)slow_band) {
+            last_out = (uint32_t)(off + TEST_BLOCK - slow_pos);
+        }
+    }
+    retune_ms = 1000.0f * (float)last_out / (float)TEST_IN_RATE;
+
+    get_text(after, sizeof(after));
+    slow_part = (strlen(after) >= before_len) ? after + before_len : "";
+    strip_spaces(slow_part, stripped, sizeof(stripped));
+    strip_spaces(slow_text, expected, sizeof(expected));
+    errors = edit_distance(stripped, expected);
+    for (size_t i = 0u; expected[i] != '\0' && i < 4u; i++) {
+        first4_chars++;
+        if (stripped[i] != expected[i]) {
+            first4_errors++;
+        }
+    }
+
+    stats->trans_cases++;
+    stats->trans_retune_ms_sum += retune_ms;
+    stats->trans_expected_chars += (unsigned)strlen(expected);
+    stats->trans_slow_errors += (unsigned)errors;
+    stats->trans_first4_errors += (unsigned)first4_errors;
+    stats->trans_first4_chars += (unsigned)first4_chars;
+    printf("TRANSITION %-10s fast=%2.0f slow=%2.0f wpm_before=%.1f "
+           "retune_ms=%.0f slow_cer=%.3f first4_err=%u/%u slow='%s'\n",
+           name, (double)fast_wpm, (double)slow_wpm, (double)wpm_before,
+           (double)retune_ms, (double)errors / (double)strlen(expected),
+           (unsigned)first4_errors, (unsigned)first4_chars, slow_part);
+}
+
 static void metric_run(bool full) {
     static const MetricCase default_cases[] = {
         {10.0f, 0.0f, 20.0f, 8.0f, 1.0f, 1.0f, 1.0f, "CQ DE TEST"},
@@ -508,6 +601,12 @@ static void metric_run(bool full) {
     for (size_t i = 0u; i < sizeof(noise_cases) / sizeof(noise_cases[0]); i++) {
         run_metric_case(&noise_cases[i], &stats);
     }
+    run_transition_case("35_to_20", 35.0f, 20.0f, 20.0f, 8.0f,
+                        "CQ DE TEST", &stats);
+    run_transition_case("50_to_20", 50.0f, 20.0f, 20.0f, 8.0f,
+                        "CQ DE TEST", &stats);
+    run_transition_case("noise_to20", 0.0f, 20.0f, 20.0f, 0.0f,
+                        "CQ DE TEST", &stats);
     printf("METRIC SUMMARY signal_cases=%u expected_chars=%u errors=%u "
            "cer=%.4f exact=%u/%u wpm_mae=%.2f noise_chars=%u\n",
            stats.signal_cases, stats.expected_chars, stats.errors,
@@ -517,6 +616,16 @@ static void metric_run(bool full) {
            stats.signal_cases > 0u
                ? (double)stats.wpm_abs_sum / (double)stats.signal_cases : 0.0,
            stats.noise_chars);
+    printf("TRANSITION SUMMARY cases=%u retune_ms_avg=%.0f slow_cer=%.4f "
+           "first4_err=%u/%u\n",
+           stats.trans_cases,
+           stats.trans_cases > 0u
+               ? (double)stats.trans_retune_ms_sum / (double)stats.trans_cases
+               : 0.0,
+           stats.trans_expected_chars > 0u
+               ? (double)stats.trans_slow_errors /
+                     (double)stats.trans_expected_chars : 0.0,
+           stats.trans_first4_errors, stats.trans_first4_chars);
 }
 
 static void test_passband_rejects_outside(void) {

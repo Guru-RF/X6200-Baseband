@@ -90,6 +90,7 @@ static bool          s_edit_pending;
 #define APP_RADIO_STATE_OFFSET_MAX_HZ 2000
 /* Speaker DAC digital level at maximum HPR gain. */
 #define APP_RADIO_STATE_SPEAKER_DB  (-41.0f)
+#define APP_RADIO_STATE_CW_DEC_BASE_DB 7.0f
 #define APP_RADIO_STATE_CW_DEC_STEP_DB 0.5f
 
 /* Speaker-DAC multipliers for the 0 / 0.5 dB fine step (also the voice_rec
@@ -175,8 +176,9 @@ static void publish_initial_blocks(void) {
     App_Event_NotifyTxCfg(&tx);
     App_Event_NotifyKeyTone(&tone);
     Sdr_CwDecoder_SetEnabled(s_state.cw_dec_enabled);
-    Sdr_CwDecoder_SetThresholdDb((float)s_state.cw_dec_thresh *
-                                 APP_RADIO_STATE_CW_DEC_STEP_DB);
+    Sdr_CwDecoder_SetThresholdDb(
+        APP_RADIO_STATE_CW_DEC_BASE_DB +
+        (float)s_state.cw_dec_thresh * APP_RADIO_STATE_CW_DEC_STEP_DB);
 }
 
 int App_RadioState_Init(void) {
@@ -498,8 +500,9 @@ void App_RadioState_Apply(void) {
     if (s_state.cw_dec_enabled != old.cw_dec_enabled ||
         s_state.cw_dec_thresh != old.cw_dec_thresh) {
         Sdr_CwDecoder_SetEnabled(s_state.cw_dec_enabled);
-        Sdr_CwDecoder_SetThresholdDb((float)s_state.cw_dec_thresh *
-                                     APP_RADIO_STATE_CW_DEC_STEP_DB);
+        Sdr_CwDecoder_SetThresholdDb(
+            APP_RADIO_STATE_CW_DEC_BASE_DB +
+            (float)s_state.cw_dec_thresh * APP_RADIO_STATE_CW_DEC_STEP_DB);
     }
 
     /* The spectrum path mirrors the committed active-VFO configuration. Do not

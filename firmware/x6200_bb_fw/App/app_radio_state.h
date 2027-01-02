@@ -106,7 +106,8 @@ void App_RadioState_SetCwKeyMode(SdrCwKeyMode mode);
 void App_RadioState_SetCwPaddleMode(SdrCwPaddleMode mode);
 void App_RadioState_SetCwVol(uint8_t cwvol);
 void App_RadioState_SetCwTrain(bool training);
-/* Threshold is the raw host byte in 0.5 dB units, 0..25 dB. */
+/* Threshold is the raw host byte, 0..50: 7 dB over the noise plus 0.5 dB per
+ * step, so 7..32 dB. */
 #define APP_RADIO_STATE_CW_DEC_THRESH_MAX 50u
 void App_RadioState_SetCwDecoder(bool enabled, uint8_t threshold);
 /*

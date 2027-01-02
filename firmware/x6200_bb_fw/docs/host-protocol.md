@@ -136,12 +136,12 @@ filter, at most 600 Hz from the tuned frequency. Index 32 (`0x0080`) controls it
 
 | Bits | Field |
 |---|---|
-| `0..7` | detection threshold in steps of 0.5 dB, 0..50; a higher value counts as 50 |
+| `0..7` | detection threshold over the noise, 0..50: 7 dB plus 0.5 dB per step, so 7..32 dB; a higher value counts as 50 |
 | `8` | enable |
 
-The decoder is on, with `0x23` as threshold, until the host writes this word. A
-value without bit 8 switches it off, also when the host only meant to set the
-threshold.
+The decoder is on, with `0x23` (24.5 dB) as threshold, until the host writes this
+word. A value without bit 8 switches it off, also when the host only meant to set
+the threshold.
 
 | Address | Type | Contents |
 |---|---|---|

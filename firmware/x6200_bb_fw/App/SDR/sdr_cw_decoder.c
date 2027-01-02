@@ -30,8 +30,6 @@
 #define CW_DEC_NOISE_MEDIAN_TO_MEAN 0.69314718f
 #define CW_DEC_NOISE_GUARD_BINS 2
 #define CW_DEC_SNR_HOLD_DECAY_DB 0.1f
-#define CW_DEC_PASS_FIR_TAPS 129u
-#define CW_DEC_PASS_FIR_BETA 5.65326f
 #define CW_DEC_INTEG_LONG_MIN_WPM 24u
 #define CW_DEC_INTEG_LONG_MAX_WPM 31u
 #define CW_DEC_INTEG_WEAK_ENTER_DB 32.0f
@@ -87,6 +85,16 @@
 #define CW_DEC_UNIT_EMA_GAIN 0.3f
 #define CW_DEC_IDLE_WORD_K 5.0f
 #define CW_DEC_IDLE_WORD_MIN_MS 200.0f
+#define CW_DEC_HYP_COUNT 21u
+#define CW_DEC_HYP_UNIT_STEP 1.08382f
+#define CW_DEC_HYP_DECAY 0.6f
+/* Octaves on the log2((duration + unit) / unit) ladder (levels 1..3). */
+#define CW_DEC_HYP_TOL 0.3f
+#define CW_DEC_HYP_SPACE_WEIGHT 0.5f
+#define CW_DEC_HYP_CONF_MIN 0.55f
+#define CW_DEC_HYP_GAIN_MIN 1.25f
+#define CW_DEC_HYP_CONFIRM 2
+#define CW_DEC_HYP_FAR_K 1.2f
 
 #define CW_DEC_THRESHOLD_MIN_DB 0.0f
 #define CW_DEC_THRESHOLD_MAX_DB 50.0f
@@ -144,6 +152,13 @@ typedef struct {
     float threshold_dot_dash;
     float threshold_elem_letter;
     float threshold_letter_word;
+    float hyp_unit[CW_DEC_HYP_COUNT];
+    float hyp_score[CW_DEC_HYP_COUNT];
+    float hyp_max_score;
+    float cur_hyp_score;
+    int   hyp_best;
+    int   hyp_pending;
+    int   hyp_pending_frames;
 } CwTimeClassifier;
 
 typedef struct {
@@ -199,21 +214,11 @@ typedef struct {
 } CwToneTracker;
 
 typedef struct {
-    float    coeff_re[CW_DEC_PASS_FIR_TAPS];
-    float    coeff_im[CW_DEC_PASS_FIR_TAPS];
-    float    hist_re[CW_DEC_PASS_FIR_TAPS];
-    float    hist_q[CW_DEC_PASS_FIR_TAPS];
-    uint32_t wr;
-    bool     enabled;
-} CwPassbandFilter;
-
-typedef struct {
     CwFftAnalyzer   fft;
     CwToneTracker   tracker;
     CwDetector      detector;
     CwTimeClassifier classifier;
     CwMorse         morse;
-    CwPassbandFilter passband;
 } CwDecoderState;
 
 static const char s_morse_tree[63] = {
@@ -291,7 +296,6 @@ static volatile uint8_t s_mode_reset_pending;
 static volatile bool s_reset_isr_pending;
 static volatile int32_t s_pass_low_hz;
 static volatile int32_t s_pass_high_hz;
-static volatile bool s_pass_dirty;
 static SdrModulation s_mode;
 static bool s_rx_tx_subscribed;
 
@@ -360,85 +364,6 @@ static void cw_fir_design(float *coeffs, uint32_t ntaps) {
             coeffs[i] /= sum;
         }
     }
-}
-
-static void cw_passband_clear(CwPassbandFilter *pb) {
-    memset(pb->hist_re, 0, sizeof(pb->hist_re));
-    memset(pb->hist_q, 0, sizeof(pb->hist_q));
-    pb->wr = 0u;
-}
-
-static void cw_passband_design(CwPassbandFilter *pb, int32_t low_hz,
-                               int32_t high_hz) {
-    const float fs = CW_DEC_FS;
-    const float width = (float)(high_hz - low_hz);
-    const float center = 0.5f * (float)(low_hz + high_hz);
-    const float beta = CW_DEC_PASS_FIR_BETA;
-    const float denom = s_bessel_i0(beta);
-    const int   n_taps = (int)CW_DEC_PASS_FIR_TAPS;
-    const int   center_tap = n_taps / 2;
-
-    memset(pb, 0, sizeof(*pb));
-    if (low_hz <= -(int32_t)CW_DEC_SEARCH_HZ &&
-        high_hz >= (int32_t)CW_DEC_SEARCH_HZ) {
-        pb->enabled = false;
-        return;
-    }
-    pb->enabled = true;
-    if (width <= 0.0f) {
-        return;
-    }
-    for (int i = 0; i < n_taps; i++) {
-        float n = (float)(i - center_tap);
-        float x = width * n / fs;
-        float sinc = (fabsf(x) < 1.0e-5f)
-                         ? 1.0f
-                         : sinf((float)M_PI * x) / ((float)M_PI * x);
-        float r = 2.0f * n / (float)(n_taps - 1);
-        float win = s_bessel_i0(beta * sqrtf(fmaxf(0.0f, 1.0f - r * r))) /
-                    denom;
-        float mag = (width / fs) * sinc * win;
-        float phase = 2.0f * (float)M_PI * center * n / fs;
-
-        pb->coeff_re[i] = mag * cosf(phase);
-        pb->coeff_im[i] = mag * sinf(phase);
-    }
-}
-
-static void cw_passband_process(CwPassbandFilter *pb, float *re, float *im) {
-    float out_re = 0.0f;
-    float out_q = 0.0f;
-    uint32_t wp;
-    uint32_t idx;
-
-    if (!pb->enabled) {
-        return;
-    }
-    wp = pb->wr;
-    pb->hist_re[wp] = *re;
-    pb->hist_q[wp] = *im;
-    idx = wp;
-    for (uint32_t k = 0u; k < CW_DEC_PASS_FIR_TAPS; k++) {
-        float xr = pb->hist_re[idx];
-        float xq = pb->hist_q[idx];
-        float cr = pb->coeff_re[k];
-        float ci = pb->coeff_im[k];
-
-        out_re += cr * xr - ci * xq;
-        out_q += cr * xq + ci * xr;
-        if (idx == 0u) {
-            idx = CW_DEC_PASS_FIR_TAPS - 1u;
-        } else {
-            idx--;
-        }
-    }
-    wp++;
-    if (wp >= CW_DEC_PASS_FIR_TAPS) {
-        wp = 0u;
-    }
-    pb->wr = wp;
-    *re = out_re;
-    *im = out_q;
 }
 
 static float cw_db_to_lin(float db) {
@@ -679,10 +604,36 @@ static bool cw_fft_push(CwFftAnalyzer *f, float re, float im,
     return true;
 }
 
+static void cw_passband_bounds(float *low_hz, float *high_hz) {
+    uint32_t key = Bsp_Irq_SaveLow();
+
+    *low_hz = (float)s_pass_low_hz;
+    *high_hz = (float)s_pass_high_hz;
+    Bsp_Irq_RestoreLow(key);
+}
+
+static void cw_tracker_clamp_omega(CwToneTracker *t) {
+    float low_hz;
+    float high_hz;
+    float freq_hz;
+
+    cw_passband_bounds(&low_hz, &high_hz);
+    freq_hz = t->omega * CW_DEC_FS / (2.0f * (float)M_PI);
+    if (freq_hz < low_hz) {
+        freq_hz = low_hz;
+    } else if (freq_hz > high_hz) {
+        freq_hz = high_hz;
+    } else {
+        return;
+    }
+    t->omega = 2.0f * (float)M_PI * freq_hz / CW_DEC_FS;
+}
+
 static void cw_tracker_step(CwToneTracker *t, float dphi) {
     float delta = dphi * CW_DEC_PLL_BETA;
 
     t->omega += dphi * CW_DEC_PLL_ALPHA;
+    cw_tracker_clamp_omega(t);
     if (delta != 0.0f) {
         Sdr_Nco_Rotate(&t->nco, -delta);
     }
@@ -740,6 +691,7 @@ static void cw_tracker_update_alive(CwToneTracker *t, float avg_re, float avg_q)
 
 static void cw_tracker_set_freq(CwToneTracker *t, float freq_hz) {
     t->omega = 2.0f * (float)M_PI * freq_hz / CW_DEC_FS;
+    cw_tracker_clamp_omega(t);
     Sdr_Nco_SetStep(&t->nco, cosf(t->omega), -sinf(t->omega));
     t->own_snr_db = 0.0f;
     memset(t->fir_re, 0, sizeof(t->fir_re));
@@ -793,12 +745,9 @@ static void cw_tracker_set_noise(CwToneTracker *t, float noise_integr) {
 }
 
 static bool cw_tracker_consider_retune(CwToneTracker *t,
-                                       const CwFrameObservation *obs,
-                                       bool passband_filtered) {
+                                       const CwFrameObservation *obs) {
     float bin_hz = CW_DEC_FS / (float)CW_DEC_FFT_SIZE;
     bool  old_present = t->own_snr_db >= CW_DEC_FFT_STRONG_DB;
-    int   stable_min = CW_DEC_STABLE_FRAMES_MIN +
-                       (passband_filtered ? 1 : 0);
 
     if (t->retune_hold_frames > 0u) {
         t->retune_hold_frames--;
@@ -806,7 +755,7 @@ static bool cw_tracker_consider_retune(CwToneTracker *t,
             return false;
         }
     }
-    if (obs->stable_frames < stable_min) {
+    if (obs->stable_frames < CW_DEC_STABLE_FRAMES_MIN) {
         return false;
     }
     if (old_present && t->alive_counter < CW_DEC_VETO_LENGTH) {
@@ -1052,6 +1001,104 @@ static void cw_classifier_add_sample(CwTimeClassifier *c, float duration_ms) {
     }
 }
 
+static float cw_classifier_hyp_fit(float unit_ms, float duration_ms,
+                                   bool is_mark) {
+    int   max_level = is_mark ? 2 : 3;
+    float x = log2f(duration_ms / unit_ms + 1.0f);
+    int   level = (int)lroundf(x);
+    float err;
+    float q;
+
+    if (level < 1) {
+        level = 1;
+    } else if (level > max_level) {
+        level = max_level;
+    }
+    err = fabsf(x - (float)level);
+    if (err >= CW_DEC_HYP_TOL) {
+        return 0.0f;
+    }
+    q = 1.0f - err / CW_DEC_HYP_TOL;
+    return q * q;
+}
+
+static void cw_classifier_clear_hypotheses(CwTimeClassifier *c) {
+    memset(c->hyp_score, 0, sizeof(c->hyp_score));
+    c->hyp_max_score = 0.0f;
+    c->cur_hyp_score = 0.0f;
+    c->hyp_best = -1;
+    c->hyp_pending = -1;
+    c->hyp_pending_frames = 0;
+}
+
+static void cw_classifier_init_hypotheses(CwTimeClassifier *c) {
+    float unit = CW_DEC_UNIT_MS_MIN;
+
+    for (uint32_t i = 0u; i < CW_DEC_HYP_COUNT; i++) {
+        c->hyp_unit[i] = unit;
+        unit *= CW_DEC_HYP_UNIT_STEP;
+    }
+    cw_classifier_clear_hypotheses(c);
+}
+
+static void cw_classifier_update_hypotheses(CwTimeClassifier *c,
+                                            float duration_ms, bool is_mark) {
+    float weight = is_mark ? 1.0f : CW_DEC_HYP_SPACE_WEIGHT;
+    float best_score = -1.0f;
+    int   best = -1;
+    float confidence;
+    float ratio;
+    bool  far;
+
+    c->hyp_max_score = c->hyp_max_score * CW_DEC_HYP_DECAY + weight;
+    c->cur_hyp_score =
+        c->cur_hyp_score * CW_DEC_HYP_DECAY +
+        weight * cw_classifier_hyp_fit(c->unit_ms, duration_ms, is_mark);
+    for (uint32_t i = 0u; i < CW_DEC_HYP_COUNT; i++) {
+        c->hyp_score[i] =
+            c->hyp_score[i] * CW_DEC_HYP_DECAY +
+            weight * cw_classifier_hyp_fit(c->hyp_unit[i], duration_ms,
+                                           is_mark);
+        if (c->hyp_score[i] > best_score) {
+            best_score = c->hyp_score[i];
+            best = (int)i;
+        }
+    }
+    c->hyp_best = best;
+    if (best < 0 || c->hyp_max_score <= 0.0f) {
+        c->hyp_pending = -1;
+        c->hyp_pending_frames = 0;
+        return;
+    }
+    confidence = best_score / c->hyp_max_score;
+    ratio = c->hyp_unit[best] / c->unit_ms;
+    far = (ratio > CW_DEC_HYP_FAR_K) || (ratio < 1.0f / CW_DEC_HYP_FAR_K);
+    if (!far || confidence < CW_DEC_HYP_CONF_MIN ||
+        best_score < c->cur_hyp_score * CW_DEC_HYP_GAIN_MIN) {
+        c->hyp_pending = -1;
+        c->hyp_pending_frames = 0;
+        return;
+    }
+    if (c->hyp_pending == best) {
+        c->hyp_pending_frames++;
+    } else {
+        c->hyp_pending = best;
+        c->hyp_pending_frames = 1;
+    }
+    if (c->hyp_pending_frames < CW_DEC_HYP_CONFIRM) {
+        return;
+    }
+    c->unit_ms = c->hyp_unit[best];
+    c->cur_hyp_score = best_score;
+    c->candidate_unit_ms = -1.0f;
+    c->relock_frames = 0;
+    memset(c->hist, 0, sizeof(c->hist));
+    c->hist_samples = 0;
+    cw_classifier_update_boundaries(c);
+    c->hyp_pending = -1;
+    c->hyp_pending_frames = 0;
+}
+
 static float cw_classifier_estimate_unit(const CwTimeClassifier *c) {
     const int bins = (int)CW_DEC_HIST_BINS;
     float max_val = 0.0f;
@@ -1166,6 +1213,8 @@ static CwToken cw_classifier_classify(CwTimeClassifier *c, bool closed_on,
     CwToken token;
 
     cw_classifier_add_sample(c, duration_ms);
+    cw_classifier_update_hypotheses(c, duration_ms, closed_on);
+    cw_classifier_update_unit(c);
     if (closed_on) {
         token = (duration_ms < c->threshold_dot_dash)
                     ? CW_TOKEN_DOT : CW_TOKEN_DASH;
@@ -1176,7 +1225,6 @@ static CwToken cw_classifier_classify(CwTimeClassifier *c, bool closed_on,
     } else {
         token = CW_TOKEN_WORD_SPACE;
     }
-    cw_classifier_update_unit(c);
     return token;
 }
 
@@ -1226,7 +1274,10 @@ static void cw_classifier_reset(CwTimeClassifier *c, bool full) {
         c->unit_ms = CW_DEC_UNIT_MS_DEFAULT;
         c->candidate_unit_ms = -1.0f;
         c->relock_frames = 0;
+        cw_classifier_init_hypotheses(c);
         cw_classifier_update_boundaries(c);
+    } else {
+        cw_classifier_clear_hypotheses(c);
     }
     c->is_now_on = false;
     c->current_duration_ms = 0.0f;
@@ -1377,7 +1428,6 @@ static void cw_decoder_hard_reset(bool clear_text) {
 }
 
 static void cw_decoder_soft_reset(void) {
-    cw_passband_clear(&s_dec.passband);
     cw_fft_reset(&s_dec.fft);
     cw_tracker_reset(&s_dec.tracker, true);
     cw_detector_reset(&s_dec.detector, false);
@@ -1511,7 +1561,6 @@ static void cw_decoder_adapt_filter(void) {
 static void cw_decoder_process_sample(float re, float im) {
     CwFrameObservation obs;
 
-    cw_passband_process(&s_dec.passband, &re, &im);
     bool frame_done = cw_fft_push(&s_dec.fft, re, im, &obs);
 
     if (frame_done && s_dec.fft.noise_bin_smoothed > 0.0f) {
@@ -1527,8 +1576,7 @@ static void cw_decoder_process_sample(float re, float im) {
                 s_dec.tracker.own_snr_db - CW_DEC_SNR_HOLD_DECAY_DB,
                 own_snr);
         }
-        if (cw_tracker_consider_retune(&s_dec.tracker, &obs,
-                                       s_dec.passband.enabled)) {
+        if (cw_tracker_consider_retune(&s_dec.tracker, &obs)) {
             cw_classifier_on_retune(&s_dec.classifier);
         }
     }
@@ -1577,17 +1625,6 @@ static void cw_decoder_event(void) {
         s_ring_overflow = false;
         cw_decoder_soft_reset();
     }
-    if (s_pass_dirty) {
-        int32_t pass_low;
-        int32_t pass_high;
-        uint32_t pb_key = Bsp_Irq_SaveLow();
-
-        pass_low = s_pass_low_hz;
-        pass_high = s_pass_high_hz;
-        s_pass_dirty = false;
-        Bsp_Irq_RestoreLow(pb_key);
-        cw_passband_design(&s_dec.passband, pass_low, pass_high);
-    }
     while (processed < CW_DEC_MAX_SAMPLES_PER_EVENT) {
         uint32_t rd = s_ring_rd;
         uint32_t wr = s_ring_wr;
@@ -1627,7 +1664,6 @@ void Sdr_CwDecoder_Init(void) {
     memset(&s_dec, 0, sizeof(s_dec));
     s_pass_low_hz = -(int32_t)CW_DEC_SEARCH_HZ;
     s_pass_high_hz = (int32_t)CW_DEC_SEARCH_HZ;
-    s_pass_dirty = false;
     s_enabled = false;
     s_mode_active = false;
     s_feed_active = false;
@@ -1724,7 +1760,6 @@ void Sdr_CwDecoder_SetPassband(int32_t low_hz, int32_t high_hz) {
     key = Bsp_Irq_SaveLow();
     s_pass_low_hz = low_hz;
     s_pass_high_hz = high_hz;
-    s_pass_dirty = true;
     Bsp_Irq_RestoreLow(key);
 }
 

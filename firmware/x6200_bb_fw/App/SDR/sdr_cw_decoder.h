@@ -8,7 +8,7 @@
 
 /* CW decoder working on complex IQ near DC.  Text is a NUL-terminated string
  * in a fixed rolling buffer: once full, the oldest character is dropped and
- * the new one appended.  Host threshold is in dB, 0..50. */
+ * the new one appended.  Threshold is in dB relative to the noise estimate. */
 #define SDR_CW_DECODER_TEXT_SIZE 64u
 
 void Sdr_CwDecoder_Init(void);
