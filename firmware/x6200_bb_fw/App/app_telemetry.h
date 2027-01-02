@@ -10,15 +10,13 @@
  * a version byte in the top one:
  *   telemetry_flow_t    (552 B, version 0xAA, 512 bins) - the default OEM
  *                       packet, SLIP-framed;
- *   telemetry_flow_v1_t (1060 B, version 0, 1024 bins) - adds the frequency,
+ *   telemetry_flow_v1_t (1064 B, version 0, 1024 bins) - adds the frequency,
  *                       the bandwidth exponent and a noise estimate, COBS
  *                       chunks only.
  * Byte offsets and sizes are fixed by the host protocol; field names are local
  * only. Each trailing crc is CRC-32/MPEG-2 over the bytes before it.
  * tx_audio_level: -128 = no measurement; otherwise the level in 0.2 dB steps
- * from -6 to +18 dB clamped and rounded, i.e. -30..90. Only telemetry_flow_t
- * has it, in a byte the OEM layout reserves. v1 has no spare byte, and its
- * readers drop a packet of any other size.
+ * from -6 to +18 dB clamped and rounded, i.e. -30..90 in both layouts.
  */
 #define TELEMETRY_MAGIC(version) \
     ((0xAA5555AAu & 0x00FFFFFFu) | ((uint32_t)(version) << 24))
@@ -50,9 +48,9 @@ _Static_assert((TELEMETRY_FLOW_CRC_LEN % 4u) == 0u,
  * bandwidth exponent and noise estimate scalars in place of the OEM padding. */
 #define TELEMETRY_FLOW_V1_MAGIC    TELEMETRY_MAGIC(0u)
 #define TELEMETRY_FLOW_V1_FFT_BINS 1024u
-#define TELEMETRY_FLOW_V1_SIZE     1060u
-/* Bytes covered by the trailing crc: 0x000..0x41F. */
-#define TELEMETRY_FLOW_V1_CRC_LEN  1056u
+#define TELEMETRY_FLOW_V1_SIZE     1064u
+/* Bytes covered by the trailing crc: 0x000..0x423. */
+#define TELEMETRY_FLOW_V1_CRC_LEN  0x424u
 _Static_assert((TELEMETRY_FLOW_V1_CRC_LEN % 4u) == 0u,
                "v1 crc length must be word aligned");
 
@@ -115,10 +113,12 @@ typedef struct __attribute__((packed)) {
     uint8_t  bw_exp;            /* display bandwidth exponent */
     int8_t   noise_dbm;         /* demod passband noise; minimum while invalid */
     uint32_t hkey;
+    int8_t   tx_audio_level;    /* TX peak before CESSB, 0.2 dB */
+    uint8_t  reserved[3];
     uint32_t crc;
 } telemetry_flow_v1_t;
 
-_Static_assert(sizeof(telemetry_flow_v1_t) == 0x424, "telemetry_flow_v1_t size");
+_Static_assert(sizeof(telemetry_flow_v1_t) == 0x428, "telemetry_flow_v1_t size");
 _Static_assert(offsetof(telemetry_flow_v1_t, magic) == 0x000, "v1 magic offset");
 _Static_assert(offsetof(telemetry_flow_v1_t, samples) == 0x004, "v1 samples offset");
 _Static_assert(offsetof(telemetry_flow_v1_t, flag) == 0x404, "v1 flag offset");
@@ -136,7 +136,9 @@ _Static_assert(offsetof(telemetry_flow_v1_t, freq) == 0x416, "v1 freq offset");
 _Static_assert(offsetof(telemetry_flow_v1_t, bw_exp) == 0x41a, "v1 bw_exp offset");
 _Static_assert(offsetof(telemetry_flow_v1_t, noise_dbm) == 0x41b, "v1 noise_dbm offset");
 _Static_assert(offsetof(telemetry_flow_v1_t, hkey) == 0x41c, "v1 hkey offset");
-_Static_assert(offsetof(telemetry_flow_v1_t, crc) == 0x420, "v1 crc offset");
+_Static_assert(offsetof(telemetry_flow_v1_t, tx_audio_level) == 0x420, "v1 tx_audio_level offset");
+_Static_assert(offsetof(telemetry_flow_v1_t, reserved) == 0x421, "v1 reserved offset");
+_Static_assert(offsetof(telemetry_flow_v1_t, crc) == 0x424, "v1 crc offset");
 
 /* The wire framing and the transmit queue live in App_Stream; this module only
  * builds the packet. */

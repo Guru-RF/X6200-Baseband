@@ -275,6 +275,7 @@ static void fill_flow_v1(void) {
     }
     s_flow_v1.noise_dbm = (int8_t)noise;
     s_flow_v1.hkey = sc.hkey;
+    s_flow_v1.tx_audio_level = tx_audio_level_byte();
 }
 
 #if BSP_PROF_ENABLE

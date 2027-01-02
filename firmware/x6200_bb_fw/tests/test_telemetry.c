@@ -4,7 +4,7 @@
  * real TX chain and app_telemetry.c; the CRC unit, the events and whatever else
  * the packet reports are stand-ins.
  *
- * Every packet is also checked as the host library in OpenX6X00 reads it
+ * Each OEM packet is also checked as the host library in OpenX6X00 reads it
  * (X6200Control v0.1.1): 552 bytes, taken by magic and CRC, with the bytes at
  * 0x214..0x21F skipped. It does not undo SLIP, so a byte that needs an escape
  * costs it the packet. */
@@ -264,16 +264,24 @@ static void test_receive(void)
     CHECK(level() < 0, "a transmission starts with the peak of the one before");
 }
 
-/* Without the level: it has no spare byte, and a reader that expects 1060 bytes
- * drops a longer packet. */
-static void test_v1_unchanged(void)
+static void test_v1_level(void)
 {
+    int oem = level_of(4.0);
+
     App_Telemetry_SetProfile(1u);
-    tone(4.0, 1u);
+    tone(4.0, 10u);
     packet_len = 0u;
     spectrum_ready();
-    CHECK(packet_len == 1060u && word(packet + 0x420) == crc32(packet, 0x420),
-          "the v1 packet changed: %u bytes", (unsigned)packet_len);
+    CHECK(packet_len == 1064u, "v1 packet is %u bytes", (unsigned)packet_len);
+    CHECK(word(packet) == 0x005555AAu, "v1 magic or version changed");
+    CHECK(word(packet + 0x41c) == HKEY, "v1 hand mic key changed");
+    CHECK((int8_t)packet[0x420] == oem, "v1 level is %d, OEM is %d", (int8_t)packet[0x420], oem);
+    CHECK(packet[0x421] == 0 && packet[0x422] == 0 && packet[0x423] == 0,
+          "v1 reserved bytes are not zero");
+    CHECK(word(packet + 0x424) == crc32(packet, 0x424), "v1 CRC mismatch");
+
+    spectrum_ready();
+    CHECK((int8_t)packet[0x420] == NO_LEVEL, "v1 repeats the level without new audio");
     App_Telemetry_SetProfile(0u);
 }
 
@@ -293,7 +301,7 @@ int main(void)
     test_peak_hold();
     test_modes();
     test_receive();
-    test_v1_unchanged();
+    test_v1_level();
 
     if (failures != 0) {
         printf("test_telemetry: %d failure(s)\n", failures);
