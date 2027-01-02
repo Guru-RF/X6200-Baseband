@@ -297,7 +297,7 @@ static bool s_rx_tx_subscribed;
 
 static char s_text[SDR_CW_DECODER_TEXT_SIZE];
 static size_t s_text_len;
-static volatile uint32_t s_wpm;
+static volatile float s_wpm;
 static bool s_wpm_valid;
 
 static float s_bessel_i0(float x) {
@@ -1238,7 +1238,7 @@ static void cw_text_clear(void) {
 
     memset(s_text, 0, sizeof(s_text));
     s_text_len = 0u;
-    s_wpm = 0u;
+    s_wpm = 0.0f;
     s_wpm_valid = false;
     Bsp_Irq_RestoreLow(key);
 }
@@ -1393,12 +1393,11 @@ static void cw_set_wpm_from_classifier(void) {
     }
     {
         float wpm = CW_DEC_WPM_K / s_dec.classifier.unit_ms;
-        uint32_t v = (uint32_t)lroundf(wpm);
 
-        if (v > 999u) {
-            v = 999u;
+        if (wpm > 999.0f) {
+            wpm = 999.0f;
         }
-        s_wpm = v;
+        s_wpm = wpm;
     }
 }
 
@@ -1637,7 +1636,7 @@ void Sdr_CwDecoder_Init(void) {
     s_mode = SDR_MOD_LSB;
     s_text[0] = '\0';
     s_text_len = 0u;
-    s_wpm = 0u;
+    s_wpm = 0.0f;
     s_wpm_valid = false;
     cw_fft_init(&s_dec.fft);
     cw_fir_design(s_dec.tracker.fir_coeffs[CW_FILTER_SLOW],
@@ -1679,7 +1678,7 @@ void Sdr_CwDecoder_Init(void) {
     s_ring_overflow = false;
     memset(s_text, 0, sizeof(s_text));
     s_text_len = 0u;
-    s_wpm = 0u;
+    s_wpm = 0.0f;
     s_wpm_valid = false;
     cw_decoder_hard_reset(true);
 
@@ -1794,7 +1793,7 @@ void Sdr_CwDecoder_NotifyRetune(void) {
     cw_decoder_soft_reset();
 }
 
-uint32_t Sdr_CwDecoder_GetWpm(void) {
+float Sdr_CwDecoder_GetWpm(void) {
     return s_wpm;
 }
 

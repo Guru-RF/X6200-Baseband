@@ -202,15 +202,17 @@ static void build_base_info(void) {
 /* --- transport callbacks (ISR context) ---------------------------------- */
 
 static size_t hostlink_read_cw_wpm(uint16_t reg, uint8_t *dst, size_t cap) {
-    uint32_t wpm = Sdr_CwDecoder_GetWpm();
+    float    wpm = Sdr_CwDecoder_GetWpm();
+    uint32_t bits;
     size_t   off = (size_t)(reg - HOSTLINK_CW_WPM_ADDR);
     size_t   n = 4u - off;
 
+    memcpy(&bits, &wpm, sizeof(bits));
     if (n > cap) {
         n = cap;
     }
     for (size_t i = 0u; i < n; i++) {
-        dst[i] = (uint8_t)(wpm >> (8u * (off + i)));
+        dst[i] = (uint8_t)(bits >> (8u * (off + i)));
     }
     return n;
 }

@@ -146,7 +146,7 @@ threshold.
 | Address | Type | Contents |
 |---|---|---|
 | `0x3000` | 64 B | the last 63 characters, zero-terminated; once it is full, the oldest one drops out at the front |
-| `0x3040` | u32 | speed in WPM, little-endian; 0 when nothing has been decoded yet |
+| `0x3040` | f32 | speed in WPM, IEEE 754, little-endian; 0 when nothing has been decoded yet |
 
 - Prosigns read as `<SK>`, `<AR>` and so on, a sign that is not Morse as `<ERR>`.
 - Retuning, a filter change, a transmission and a change between CW and CWR keep

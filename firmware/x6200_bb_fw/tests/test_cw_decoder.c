@@ -166,11 +166,11 @@ static void run_test(float freq_hz, float wpm, float threshold_db) {
     CHECK(strstr(text, "ABC") != 0, "freq=%+.0f wpm=%.0f text='%s'",
           (double)freq_hz, (double)wpm, text);
     {
-        uint32_t out_wpm = Sdr_CwDecoder_GetWpm();
-        unsigned rounded = (unsigned)lroundf(wpm);
+        float out_wpm = Sdr_CwDecoder_GetWpm();
 
-        CHECK(out_wpm + 5u >= rounded && out_wpm <= rounded + 5u,
-              "wpm output %u for %.0f wpm", (unsigned)out_wpm, (double)wpm);
+        CHECK(fabsf(out_wpm - wpm) <= 5.0f,
+              "wpm output %.1f for %.0f wpm", (double)out_wpm,
+              (double)wpm);
     }
 }
 
@@ -224,7 +224,8 @@ static void test_clear_on_disable(void) {
     drain_events();
     get_text(text, sizeof(text));
     CHECK(text[0] == '\0', "text not cleared on disable: '%s'", text);
-    CHECK(Sdr_CwDecoder_GetWpm() == 0u, "wpm not cleared on disable");
+    CHECK(fabsf(Sdr_CwDecoder_GetWpm()) < 0.001f,
+          "wpm not cleared on disable");
     Sdr_CwDecoder_SetMode(SDR_MOD_LSB);
     drain_events();
 }
@@ -382,7 +383,7 @@ static void run_metric_case(const MetricCase *mc, MetricStats *stats) {
     size_t pos = 0u;
     char raw[64];
     char stripped[METRIC_STR_MAX];
-    uint32_t wpm_out;
+    float wpm_out;
 
     s_seed = 0x12345678u;
     s_noise_amp = METRIC_AMP * sqrtf(6.0f / powf(10.0f, mc->snr_db * 0.1f));
@@ -396,9 +397,9 @@ static void run_metric_case(const MetricCase *mc, MetricStats *stats) {
         wpm_out = Sdr_CwDecoder_GetWpm();
         stats->noise_cases++;
         stats->noise_chars += (unsigned)strlen(stripped);
-        printf("METRIC noise th=%4.1f chars=%u wpm=%u text='%s'\n",
+        printf("METRIC noise th=%4.1f chars=%u wpm=%.1f text='%s'\n",
                (double)mc->threshold_db, (unsigned)strlen(stripped),
-               (unsigned)wpm_out, raw);
+               (double)wpm_out, raw);
         return;
     }
 
@@ -423,16 +424,16 @@ static void run_metric_case(const MetricCase *mc, MetricStats *stats) {
         stats->signal_cases++;
         stats->expected_chars += (unsigned)expected_len;
         stats->errors += (unsigned)errors;
-        stats->wpm_abs_sum += fabsf((float)wpm_out - mc->wpm);
+        stats->wpm_abs_sum += fabsf(wpm_out - mc->wpm);
         if (errors == 0u) {
             stats->exact++;
         }
         printf("METRIC wpm=%2.0f off=%+4.0f snr=%+5.1f th=%4.1f "
-               "eg=%.2f lg=%.2f wg=%.2f cerr=%.3f wpm_out=%u text='%s'\n",
+               "eg=%.2f lg=%.2f wg=%.2f cerr=%.3f wpm_out=%.1f text='%s'\n",
                (double)mc->wpm, (double)mc->offset_hz, (double)mc->snr_db,
                (double)mc->threshold_db, (double)mc->elem_gap_scale,
                (double)mc->letter_gap_scale, (double)mc->word_gap_scale,
-               (double)errors / (double)expected_len, (unsigned)wpm_out, raw);
+               (double)errors / (double)expected_len, (double)wpm_out, raw);
     }
 }
 

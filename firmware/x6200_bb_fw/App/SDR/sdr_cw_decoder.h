@@ -29,7 +29,7 @@ void Sdr_CwDecoder_FeedIq(const Sdr_IQ_Data *iq);
 /* Reset the tracker/timing after a retune; text and learned speed are kept. */
 void Sdr_CwDecoder_NotifyRetune(void);
 
-uint32_t Sdr_CwDecoder_GetWpm(void);
+float Sdr_CwDecoder_GetWpm(void);
 
 /* Copy bytes from the 64-byte text window at `offset`; returns bytes copied. */
 size_t Sdr_CwDecoder_ReadText(uint16_t offset, uint8_t *dst, size_t cap);
