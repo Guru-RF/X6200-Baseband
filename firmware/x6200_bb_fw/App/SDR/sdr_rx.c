@@ -295,26 +295,31 @@ bool Sdr_Rx_ClampFftdec(SdrModulation mode, uint8_t *fftdec) {
  * the I2S DMA ISR (the pending commit) and from task context (the immediate
  * apply). */
 static void rx_cfg_commit(const SdrRxCfg *cfg) {
-    bool     mode_changed = cfg->rx_mode != s_mode;
+    SdrRxCfg snapshot;
+    bool     mode_changed;
+    bool     fftdec_changed;
     uint32_t key = Bsp_Irq_SaveAudio();
 
-    bool     fftdec_changed = cfg->fftdec != s_rx_cfg.fftdec;
-    s_rx_cfg           = *cfg;
+    snapshot       = *cfg;
+    mode_changed   = snapshot.rx_mode != s_mode;
+    fftdec_changed = snapshot.fftdec != s_rx_cfg.fftdec;
+    s_rx_cfg       = snapshot;
     s_rx_cfg_published = true;
+    s_mode         = snapshot.rx_mode;
     Bsp_Irq_RestoreAudio(key);
 
-    s_mode = cfg->rx_mode;
     if (mode_changed || fftdec_changed) {
         Sdr_Audio_Decim_Reset(&s_decim_48_24);
         Sdr_Audio_Interp_Reset(&s_interp_12_24);
         Sdr_Audio_Interp_Reset(&s_interp_24_48);
-        apply_resample_config(cfg->rx_mode, cfg->fftdec);
+        apply_resample_config(snapshot.rx_mode, snapshot.fftdec);
     }
-    App_Event_NotifyRxCfg(&s_rx_cfg);
+    App_Event_NotifyRxCfg(&snapshot);
 }
 
 void Sdr_Rx_SetConfig(const SdrRxCfg *cfg) {
     SdrRxCfg committed;
+    bool     published;
     uint32_t key;
 
     if (cfg == 0 || !rates_valid(cfg->rx_mode, cfg->fftdec)) {
@@ -325,12 +330,10 @@ void Sdr_Rx_SetConfig(const SdrRxCfg *cfg) {
 
     key = Bsp_Irq_SaveAudio();
     committed = s_rx_cfg;
-    Bsp_Irq_RestoreAudio(key);
-
+    published = s_rx_cfg_published;
     if (cfg->fftdec != committed.fftdec) {
         /* The FPGA raw generation will change; stage the snapshot so the
          * demodulator and the subscribers move together at the commit. */
-        key = Bsp_Irq_SaveAudio();
         s_pending_cfg          = *cfg;
         s_pending_config_valid = true;
         Bsp_Irq_RestoreAudio(key);
@@ -340,8 +343,9 @@ void Sdr_Rx_SetConfig(const SdrRxCfg *cfg) {
     /* Same generation: apply now. A pending snapshot staged for an fftdec that
      * has since been reverted is discarded. */
     s_pending_config_valid = false;
+    Bsp_Irq_RestoreAudio(key);
 
-    if (s_rx_cfg_published &&
+    if (published &&
         cfg->rx_mode == committed.rx_mode &&
         cfg->filter_low_hz == committed.filter_low_hz &&
         cfg->filter_high_hz == committed.filter_high_hz) {

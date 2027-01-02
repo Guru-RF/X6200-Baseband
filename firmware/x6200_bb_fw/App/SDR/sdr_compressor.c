@@ -604,12 +604,18 @@ void Sdr_Compressor_SetRatio(uint8_t ratio)
     float              high_ratio;
     SdrCompressorShape low_shape;
     SdrCompressorShape high_shape;
+    float              low_db;
+    float              high_db;
 
     ratio_map(ratio, &low_ratio, &high_ratio);
-    band_shape_calc(low_ratio, s_comp.low.makeup_offset,
-                    s_comp.low.threshold_db, &low_shape);
-    band_shape_calc(high_ratio, s_comp.high.makeup_offset,
-                    s_comp.high.threshold_db, &high_shape);
+
+    key = Bsp_Irq_SaveAudio();
+    low_db  = s_comp.low.threshold_db;
+    high_db = s_comp.high.threshold_db;
+    Bsp_Irq_RestoreAudio(key);
+
+    band_shape_calc(low_ratio, s_comp.low.makeup_offset, low_db, &low_shape);
+    band_shape_calc(high_ratio, s_comp.high.makeup_offset, high_db, &high_shape);
 
     key = Bsp_Irq_SaveAudio();
     s_comp.low.ratio  = low_ratio;
