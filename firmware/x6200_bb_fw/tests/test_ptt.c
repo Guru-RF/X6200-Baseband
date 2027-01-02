@@ -193,7 +193,7 @@ uint32_t Drv_Fpga_TxWrite(const int32_t *i, const int32_t *q, uint32_t count) { 
 void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) { (void)i; (void)q; (void)count; }
 void Sdr_Spectrum_AppendTx(const float *i, const float *q, uint32_t count) { (void)i; (void)q; (void)count; }
 
-/* The audio interrupt, which only the microphone gate test runs: the host's
+/* The audio interrupt, which the test runs itself where it needs it: the host's
  * TXIN stream carries a steady 0.25, and the test sees the lowest and the
  * highest sample of a block that reaches the modulator. */
 static DrvCodecBlockCb audio_block;
@@ -316,7 +316,8 @@ static void check_mic_gate(const char *step, bool txin)
 
 int main(void)
 {
-    int points;
+    static int32_t silence[2u * DRV_CODEC_BLOCK_FRAMES], speaker[2u * DRV_CODEC_BLOCK_FRAMES];
+    int            points;
 
     App_TxLatch_Init();
     if (App_Radio_Init() != 0 || App_Ptt_Init() != 0 || App_Radio_SetRadioMode(APP_RADIO_MODE_RX) != 0) {
@@ -381,8 +382,11 @@ int main(void)
     }
 
     /* An ADC fault in TX: the guard cuts the PA on its own tick, and a PTT that
-     * is still held does not key up again, not even once the fault is gone. */
+     * is still held does not key up again, not even once the fault is gone. The
+     * guard also trips when the audio stalls, so let it see a block first. */
     ptt(true);
+    audio_block(silence, speaker, DRV_CODEC_BLOCK_FRAMES, 0);
+    tx_guard(0);
     expect("PTT on before the ADC fault", true);
     adc_fault = true;
     tx_guard(0);
