@@ -77,6 +77,17 @@ Why: polling in the main loop cannot recover an edge that was never captured.
 Consequence: when adding an edge-driven input, place its priority deliberately
 relative to the sample ISR and verify on hardware that every edge is captured.
 
+### The host link interrupts the audio
+Context: the host holds the I2C bus while the firmware answers, and gives up
+after a while. The host link used to sit below the audio interrupt, so a long
+audio block could cost the host a read.
+Decision: I2C3 has priority 1, above the audio DMA (2) and next to the ADC
+monitor and the TX guard.
+Why: its hooks are short copies, which the audio can wait for.
+Consequence: whatever the read hook sends can change under it unless the writer
+masks the I2C3 interrupt. Write it in `Bsp_Irq_SaveLow()`, also from the audio
+interrupt: `Bsp_Irq_SaveAudio()` does not hold the host link off.
+
 ## Host interface and radio state
 
 ### Radio state is staged, then committed by diff

@@ -915,11 +915,11 @@ static bool host_block_configured(const uint32_t *block) {
 
 static void hostlink_task(void) {
     if (s_cmd_dirty) {
-        uint32_t basepri = Bsp_Irq_SaveAudio();
+        uint32_t basepri = Bsp_Irq_SaveLow();
         s_cmd_dirty      = false;
         uint32_t snapshot[HOSTLINK_CMD_WORDS];
         memcpy(snapshot, s_cmd_rx, sizeof(snapshot));
-        Bsp_Irq_RestoreAudio(basepri);
+        Bsp_Irq_RestoreLow(basepri);
 
         App_RadioState_Begin();
         for (uint32_t i = 0; i < HOSTLINK_CMD_WORDS; ++i) {
@@ -940,10 +940,10 @@ static void hostlink_task(void) {
     }
 
     if (s_host_cmd_pending) {
-        uint32_t basepri = Bsp_Irq_SaveAudio();
+        uint32_t basepri = Bsp_Irq_SaveLow();
         uint16_t cmd     = s_pending_host_cmd;
         s_host_cmd_pending = false;
-        Bsp_Irq_RestoreAudio(basepri);
+        Bsp_Irq_RestoreLow(basepri);
 
         hostlink_run_host_cmd(cmd);
     }
@@ -980,11 +980,11 @@ static void hostlink_host_loss(void) {
     App_RadioState_SetSwrScan(false);
     App_RadioState_Apply();
 
-    uint32_t basepri = Bsp_Irq_SaveAudio();
+    uint32_t basepri = Bsp_Irq_SaveLow();
 
     s_cmd_shadow[HOSTLINK_CMD_IDX_SPLE_ATUE_TRX] &= ~HOSTLINK_TRX_HOST_MASK;
     s_cmd_rx[HOSTLINK_CMD_IDX_SPLE_ATUE_TRX]     &= ~HOSTLINK_TRX_HOST_MASK;
-    Bsp_Irq_RestoreAudio(basepri);
+    Bsp_Irq_RestoreLow(basepri);
 }
 
 static void hostlink_timeout_task(void) {

@@ -18,8 +18,8 @@ static inline void Bsp_Irq_Restore(uint32_t primask) {
  * Lower-priority critical section. Masks every interrupt with preemption
  * priority >= 1 and leaves priority 0 running. The FPGA tick (PE10/EXTI15_10)
  * is priority 0; priority 1 handlers (ADC monitor DMA1_Stream7, TIM7, TIM4,
- * EXTI3/4) are masked here. A PE10 edge is still serviced while this section
- * is held. Use it for data shared with a priority 1 handler; keep
+ * EXTI3/4, I2C3 EV/ER) are masked here. A PE10 edge is still serviced while
+ * this section is held. Use it for data shared with a priority 1 handler; keep
  * Bsp_Irq_Save() for state shared with the FPGA ISR itself.
  *
  * HAL initialises NVIC_PRIORITYGROUP_4 and __NVIC_PRIO_BITS is 4, so the

@@ -85,7 +85,9 @@ static float s_in[RDS_IN_HIST + RDS_IN_SIZE] __attribute__((aligned(32)));
 static float s_bb_i[RDS_BB_HIST + RDS_BB_SIZE] __attribute__((aligned(32)));
 static float s_bb_q[RDS_BB_HIST + RDS_BB_SIZE] __attribute__((aligned(32)));
 
-/* Written by the I2S ISR, or from the main loop with that ISR masked. */
+/* Written by the I2S ISR, or from the main loop with that ISR masked. The host
+ * link reads s_status and s_clock_ms in the I2C3 ISR, which can interrupt the
+ * I2S one, so those two are only written with both masked. */
 static volatile bool s_run;
 static uint32_t      s_ticks;
 static uint32_t      s_phase;
@@ -204,6 +206,7 @@ static void on_group(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
 static void on_bit(RdsDecoder *dec, uint32_t bit) {
     uint32_t *w = dec->block;
     uint32_t  b;
+    uint32_t  key;
 
     for (uint32_t k = 0u; k < 3u; k++) {
         w[k] = ((w[k] << 1) | (w[k + 1u] >> (RDS_BLOCK_BITS - 1u))) & RDS_BLOCK_MASK;
@@ -225,8 +228,10 @@ static void on_bit(RdsDecoder *dec, uint32_t bit) {
         return;
     }
     s_since_group = 0u;
+    key = Bsp_Irq_SaveLow();
     on_group(w[0] >> RDS_CHECK_BITS, b, w[2] >> RDS_CHECK_BITS,
              w[3] >> RDS_CHECK_BITS);
+    Bsp_Irq_RestoreLow(key);
 }
 
 void Sdr_RDS_Process(const float *phase, float prev, uint32_t size) {
@@ -240,7 +245,10 @@ void Sdr_RDS_Process(const float *phase, float prev, uint32_t size) {
 
     if (s_status.clock.known &&
         Bsp_Time_GetMs() - s_clock_ms > RDS_CLOCK_MAX_AGE_MS) {
+        uint32_t key = Bsp_Irq_SaveLow();
+
         memset(&s_status.clock, 0, sizeof(s_status.clock));
+        Bsp_Irq_RestoreLow(key);
     }
 
     /* The step in phase is the station's multiplex: audio, stereo, RDS. */
