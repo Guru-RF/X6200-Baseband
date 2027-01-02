@@ -44,9 +44,9 @@ Normal PTT release uses the graceful TX exit; protection trips, force RX,
 power-off, IAP and fault guards keep the immediate safe-line kill and never wait
 for the exit ramp. The codec stream is guarded too: an I2S DMA error or a
 missing codec block while running kills RF and resets the controller instead of
-restarting the stream. If hostlink frames stop while TX is keyed or a PTT
-request is active, the firmware forces RX and latches PTT until the sources are
-released.
+restarting the stream. If no hostlink frame arrives for 1.2 s, the firmware
+forces RX, aborts a running ATU tune and clears the host's TX requests; a PTT on
+the radio itself stays latched off until it is released.
 
 ## Battery temperature
 

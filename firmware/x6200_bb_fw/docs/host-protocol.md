@@ -156,10 +156,13 @@ packet. The all-ones word is the never-written sentinel and is ignored.
 | `0x8009` | power off |
 | `0x800A` | enter the bootloader (IAP), with TX lines forced safe first |
 
-If hostlink frames stop while TX is keyed or a PTT request is active, the
-firmware forces RX and latches PTT until all sources are released. Ordinary read
-frames count as host activity. In RX with no active PTT the condition does
-nothing.
+When no hostlink frame has arrived for 1.2 s the host counts as gone. Reads and
+writes both count as host activity. TX is then forced to RX, a running ATU tune is
+aborted, and the host's own requests in command word 12 (`0x0030`: the three PTT bits,
+SWR scan and calibration TX) are cleared. A PTT on the radio itself stays latched
+off until it is released. A host that comes back and writes the word with a request
+still set keys TX again, so send the block at least once a second while
+transmitting. The same silence arms the auto-off countdown.
 
 ## Extended page
 

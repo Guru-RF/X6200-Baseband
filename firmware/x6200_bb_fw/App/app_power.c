@@ -39,9 +39,10 @@ static uint32_t               s_key_low_ms;
 /* Written from the I2C host-link ISR (App_Power_NotifyHostFrame), read from the
  * TIM6 tick: volatile so the tick observes the reset promptly. */
 static volatile uint32_t s_host_idle_ms;
-static uint32_t         s_sec_div;
-static uint16_t         s_grace_s = BOARD_AUTO_OFF_GRACE_S;
-static uint16_t         s_countdown_s = BOARD_AUTO_OFF_COUNTDOWN_S;
+static volatile bool     s_host_idle;
+static uint32_t          s_sec_div;
+static uint16_t          s_grace_s = BOARD_AUTO_OFF_GRACE_S;
+static uint16_t          s_countdown_s = BOARD_AUTO_OFF_COUNTDOWN_S;
 
 /* Phase 0: one-shot safe-off steps, normally run in the main loop from the
  * power event; the TIM6 timeout fallback passes save_nvram=false because the
@@ -104,11 +105,10 @@ static void poweroff_phase2(void) {
 
 /* Auto power-off tick: while the arming condition holds, a grace period then a
  * countdown runs to power-off; clearing it re-arms both counters. The arm is
- * "no host frame for BOARD_AUTO_OFF_IDLE_MS" or the battery warning; host
- * frames are counted in App_Power_NotifyHostFrame. */
+ * "host idle for BOARD_HOST_IDLE_MS" or the battery warning; host frames are
+ * counted in App_Power_NotifyHostFrame. */
 static void auto_off_tick(void) {
-    if (s_host_idle_ms >= BOARD_AUTO_OFF_IDLE_MS ||
-        App_Protect_IsBattWarning()) {
+    if (s_host_idle || App_Protect_IsBattWarning()) {
         if (s_grace_s > 0u) {
             s_grace_s--;
         } else if (s_countdown_s > 0u) {
@@ -159,8 +159,17 @@ void App_Power_Tick(void) {
         } else {
             s_key_low_ms = 0u;
         }
-        if (s_host_idle_ms < BOARD_AUTO_OFF_IDLE_MS) {
-            s_host_idle_ms += APP_POWER_TICK_MS;
+        {
+            uint32_t basepri = Bsp_Irq_SaveLow();
+
+            if (s_host_idle_ms < BOARD_HOST_IDLE_MS) {
+                s_host_idle_ms += APP_POWER_TICK_MS;
+                if (s_host_idle_ms >= BOARD_HOST_IDLE_MS) {
+                    s_host_idle_ms = BOARD_HOST_IDLE_MS;
+                    s_host_idle = true;
+                }
+            }
+            Bsp_Irq_RestoreLow(basepri);
         }
         s_sec_div++;
         /* 1 Hz pace of the auto-off countdown. */
@@ -213,7 +222,15 @@ void App_PowerOff_Request(void) {
 }
 
 void App_Power_NotifyHostFrame(void) {
+    uint32_t basepri = Bsp_Irq_SaveLow();
+
     s_host_idle_ms = 0u;
+    s_host_idle    = false;
+    Bsp_Irq_RestoreLow(basepri);
+}
+
+bool App_Power_IsHostIdle(void) {
+    return s_host_idle;
 }
 
 uint16_t App_Power_GetCountdownS(void) {
@@ -224,8 +241,7 @@ bool App_Power_IsAutoOffActive(void) {
     if (s_phase != APP_POWER_PHASE_RUN) {
         return false;
     }
-    return s_host_idle_ms >= BOARD_AUTO_OFF_IDLE_MS ||
-           App_Protect_IsBattWarning();
+    return s_host_idle || App_Protect_IsBattWarning();
 }
 
 bool App_Power_IsShuttingDown(void) {

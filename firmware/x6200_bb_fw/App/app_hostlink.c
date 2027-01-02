@@ -23,7 +23,6 @@
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
-#include "bsp_time.h"
 #include "drv_fpga.h"
 #include "drv_nvram.h"
 #include "drv_pa_bias.h"
@@ -61,11 +60,7 @@
 
 #define HOSTLINK_LOW_BYTE_MASK 0x000000FFu
 
-/* No hostlink frame for this long while TX is keyed (or a PTT request is
- * pending) forces RX and latches PTT until all sources are released. The
- * value is preliminary, tune on hardware. */
-#define HOSTLINK_FRAME_TIMEOUT_MS 3000u
-#define HOSTLINK_TIMEOUT_CHECK_MS 100u
+#define HOSTLINK_TIMEOUT_CHECK_MS 50u
 
 /* Command-block words are seeded to 0xFF, so an all-ones word means the host
  * never wrote it. */
@@ -95,6 +90,11 @@
 #define SPLE_ATUE_TRX_BIAS_DRIVE_OFF 0x00200000u /* bit21 */
 #define SPLE_ATUE_TRX_BIAS_FINAL_OFF 0x00400000u /* bit22 */
 #define SPLE_ATUE_TRX_IQSWAP         0x00800000u
+
+/* Host-request bits in sple_atue_trx cleared when the host is gone. */
+#define HOSTLINK_TRX_HOST_MASK \
+    (SPLE_ATUE_TRX_MTX | SPLE_ATUE_TRX_IPTT | SPLE_ATUE_TRX_CIVPTT | \
+     SPLE_ATUE_TRX_SWR_SCAN | SPLE_ATUE_TRX_CAL)
 
 /* Host command codes. */
 #define HOSTLINK_CMD_AGC      0x8002u
@@ -173,7 +173,7 @@ static uint32_t          s_cmd_shadow[HOSTLINK_CMD_WORDS] BSP_RAM_D1_BSS;
 static volatile bool     s_cmd_dirty;
 static volatile uint16_t s_pending_host_cmd;
 static volatile bool     s_host_cmd_pending;
-static volatile uint32_t s_last_frame_ms;
+static bool              s_host_idle_handled;
 static bool              s_cal_host;
 static bool              s_swr_scan_host;
 
@@ -215,7 +215,6 @@ static size_t hostlink_read_zero_region(uint16_t reg, uint16_t start,
 static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
     size_t ext;
 
-    s_last_frame_ms = Bsp_Time_GetMs();
     App_Power_NotifyHostFrame();
 
     ext = App_HostLinkExt_Read(reg, dst, cap);
@@ -343,7 +342,6 @@ static void calib_write_filtered(uint16_t off, const uint8_t *data, size_t len) 
 }
 
 static void hostlink_write(uint16_t reg, const uint8_t *data, size_t len) {
-    s_last_frame_ms = Bsp_Time_GetMs();
     App_Power_NotifyHostFrame();
 
     if (App_HostLinkExt_Write(reg, data, len)) {
@@ -931,24 +929,54 @@ static void hostlink_task(void) {
     }
 }
 
-static void hostlink_timeout_task(void) {
+static void hostlink_host_loss(void) {
     AppPttStatus st;
-    uint32_t     now;
+    bool         tuning = App_Atu_IsTuning();
+    bool         keyed  = App_Radio_GetRadioMode() == APP_RADIO_MODE_TX ||
+                          App_Ptt_GetSource() != APP_PTT_SOURCE_NONE;
 
     App_Ptt_GetStatus(&st);
-    if (st.blocked) {
+    if (st.mtx || st.iptt || st.civptt || st.hptt || st.cwkey || st.calib ||
+        st.atu_tune || st.swr_scan || st.two_tone || st.tandem_cal) {
+        keyed = true;
+    }
+    if (keyed || tuning) {
+        LOG_WARN("hostlink timeout, forcing rx");
+        App_Ptt_ForceRx();
+    }
+    if (tuning) {
+        App_Atu_Abort();
+    }
+
+    App_Ptt_SetMtx(false);
+    App_Ptt_SetIptt(false);
+    App_Ptt_SetCivPtt(false);
+    App_Ptt_SetSwrScan(false);
+    App_Ptt_SetCalibrate(false);
+    s_swr_scan_host = false;
+    s_cal_host      = false;
+
+    App_RadioState_Begin();
+    App_RadioState_SetSwrScan(false);
+    App_RadioState_Apply();
+
+    uint32_t basepri = Bsp_Irq_SaveAudio();
+
+    s_cmd_shadow[HOSTLINK_CMD_IDX_SPLE_ATUE_TRX] &= ~HOSTLINK_TRX_HOST_MASK;
+    s_cmd_rx[HOSTLINK_CMD_IDX_SPLE_ATUE_TRX]     &= ~HOSTLINK_TRX_HOST_MASK;
+    Bsp_Irq_RestoreAudio(basepri);
+}
+
+static void hostlink_timeout_task(void) {
+    if (!App_Power_IsHostIdle()) {
+        s_host_idle_handled = false;
         return;
     }
-    if (App_Radio_GetRadioMode() != APP_RADIO_MODE_TX &&
-        App_Ptt_GetSource() == APP_PTT_SOURCE_NONE) {
+    if (s_host_idle_handled) {
         return;
     }
-    now = Bsp_Time_GetMs();
-    if ((int32_t)(now - s_last_frame_ms) < (int32_t)HOSTLINK_FRAME_TIMEOUT_MS) {
-        return;
-    }
-    LOG_WARN("hostlink timeout, forcing rx");
-    App_Ptt_ForceRx();
+    s_host_idle_handled = true;
+    hostlink_host_loss();
 }
 
 /* --- init --------------------------------------------------------------- */
@@ -958,10 +986,12 @@ int App_HostLink_Init(void) {
 
     memset(s_cmd_rx, 0xFF, sizeof(s_cmd_rx));
     memset(s_cmd_shadow, 0xFF, sizeof(s_cmd_shadow));
-    s_cmd_dirty        = false;
-    s_pending_host_cmd = 0u;
-    s_host_cmd_pending = false;
-    s_last_frame_ms    = Bsp_Time_GetMs();
+    s_cmd_dirty         = false;
+    s_pending_host_cmd  = 0u;
+    s_host_cmd_pending  = false;
+    s_host_idle_handled = false;
+    s_cal_host          = false;
+    s_swr_scan_host     = false;
 
     if (Bsp_I2cSlave_Init(hostlink_write, hostlink_read) != 0) {
         LOG_ERROR("i2c slave init failed");
