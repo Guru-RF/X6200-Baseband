@@ -295,7 +295,9 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
         if (mic_input) {
             arm_biquad_cascade_df1_f32(&s_lpf1_inst, s_audio_bpf, s_audio_bpf, n);
             Sdr_PhaseRotator_Process(s_audio_bpf, n);
-            Sdr_Compressor_Process(s_audio_bpf, n);
+            if (mode != SDR_MOD_NFM) {
+                Sdr_Compressor_Process(s_audio_bpf, n);
+            }
             Sdr_AudioEq_Process(SDR_AUDIO_EQ_MIC, s_audio_bpf, n);
             /* Monitor the compressed and equalized audio before the voice
              * clipper */

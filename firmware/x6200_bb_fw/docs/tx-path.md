@@ -108,8 +108,10 @@ at most 21 dB below. During digital silence, such as a pause in the host's
 `TXIN` stream, it returns to the default. The host can enable or disable the
 compressor and select the compression ratio. Host and USB line-in audio bypass
 the rotator, the compressor, the microphone equalizer and the voice clipper;
-`TXIN` passes through them in every mode, `-D` modes included. The voice clipper
-is the only peak control in front of CESSB, which shapes the envelope itself.
+`TXIN` passes through them in every mode, `-D` modes included. Narrow FM leaves
+the compressor out, for the microphone and for `TXIN`, so there the level at the
+microphone sets the deviation. The voice clipper is the only peak control in
+front of CESSB, which shapes the envelope itself.
 
 ## Peak limiter for AM and FM
 
