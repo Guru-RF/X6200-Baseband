@@ -7,6 +7,7 @@
 #include "bsp_irq.h"
 #include "drv_codec.h"
 #include "sdr_iir.h"
+#include "sdr_limiter.h"
 #include "sdr_spectrum.h"
 #include "app_event.h"
 
@@ -33,6 +34,8 @@ static arm_biquad_casd_df1_inst_f32 s_audio_filter_inst;
 static float s_audio_filter_state[SDR_AM_FILTER_NUM_STAGES * 4];
 
 static Sdr_DC_Filter s_dc;
+
+static float s_tx_audio[SDR_AM_TX_BLOCK_SIZE];
 
 /* Squelch metric: carrier level (the DC the demod removes) vs the audio-domain
  * noise. Updated once per demod block, read in the same ISR pass. */
@@ -83,13 +86,13 @@ static void pll_set_bandwidth(float f_bw_hz) {
 
 static void update_filter(void) {
     // Prevent switching from ISR
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
     s_pending.filter_switch = false;
     if (s_filter_inst_freq[s_filter_coeffs_id] == s_state.filter_freq) {
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         return;
     }
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     uint32_t shadow_id = s_filter_coeffs_id ^ 1u;
 
@@ -114,9 +117,9 @@ static void update_filter(void) {
                   resp.enbw_gain_db, resp.level_hz);
         s_filter_inst_freq[shadow_id] = s_state.filter_freq;
     }
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     s_pending.filter_switch = true;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 /* Events subscriptions */
@@ -136,7 +139,7 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
                              s_state.rx_mode == SDR_MOD_SAM;
         bool new_am_family = cfg->rx_mode == SDR_MOD_AM ||
                              cfg->rx_mode == SDR_MOD_SAM;
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         if (old_am_family || new_am_family) {
             s_pending.reset_pll = true;
         }
@@ -148,7 +151,7 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
             s_pending.reset_audio_iir = true;
             s_pending.reset_dc = true;
         }
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         s_state.rx_mode = cfg->rx_mode;
         if (cfg->rx_mode == SDR_MOD_AM || cfg->rx_mode == SDR_MOD_SAM) {
             update_filter();
@@ -163,11 +166,11 @@ static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
     if (evt->mode == APP_RADIO_MODE_TX && s_state.radio_mode != evt->mode) {
         // Clear both iir on TX on AM and only first on TX on SAM
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         s_pending.reset_iq_iir = true;
         s_pending.reset_audio_iir |= s_state.rx_mode == SDR_MOD_AM;
         s_pending.reset_dc = true;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     }
     s_state.radio_mode = evt->mode;
 }
@@ -336,9 +339,12 @@ void Sdr_AM_Mod(const float *audio, Sdr_IQ_Data *data) {
     }
     apply_pending();
 
+    arm_copy_f32(audio, s_tx_audio, data->size);
+    Sdr_Limiter_Process(s_tx_audio, data->size);
+
     float k = 0.5f;
     for (size_t n = 0; n < data->size; n++) {
-        data->i[n] = k * audio[n] + k;
+        data->i[n] = k * s_tx_audio[n] + k;
         data->q[n] = 0.0f;
     }
 }

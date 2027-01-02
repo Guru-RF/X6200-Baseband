@@ -15,12 +15,13 @@
 #include "app_scheduler.h"
 #include "app_stream.h"
 #include "app_telemetry.h"
+#include "app_tx_latch.h"
 #include "board_config.h"
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_board.h"
+#include "drv_adc_mon.h"
 #include "drv_codec.h"
-#include "drv_pa_bias.h"
 
 #include "arm_math.h"
 #include "bsp_gpio.h"
@@ -32,6 +33,8 @@
 #include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_cw.h"
+#include "sdr_cw_decoder.h"
+#include "sdr_limiter.h"
 #include "sdr_nb.h"
 #include "sdr_nbfm.h"
 #include "sdr_notch.h"
@@ -79,8 +82,27 @@ static uint32_t s_tx_settle_until_ms;
 static volatile uint32_t s_tx_mute_until_ms;
 static volatile bool     s_tx_mute_hold;
 
-/* TX stall guard: TIM7 watches main-loop and audio-block heartbeats and drops
- * the PA if either stops in TX. Emergency RX is then completed in main loop. */
+/* TX microphone entry gate: the PTT button shares the enclosure with the
+ * microphone and the codec DMA still holds the mechanical click when the path
+ * switches to TX. Tune the hold-off and ramp on hardware. */
+#define APP_RADIO_TX_MIC_MUTE_BLOCKS 4u
+#define APP_RADIO_TX_MIC_RAMP_BLOCKS 4u
+#define APP_RADIO_TX_MIC_MUTE_SAMPLES \
+    (APP_RADIO_TX_MIC_MUTE_BLOCKS * DRV_CODEC_BLOCK_FRAMES)
+#define APP_RADIO_TX_MIC_RAMP_SAMPLES \
+    (APP_RADIO_TX_MIC_RAMP_BLOCKS * DRV_CODEC_BLOCK_FRAMES)
+#define APP_RADIO_TX_MIC_GATE_SAMPLES \
+    (APP_RADIO_TX_MIC_MUTE_SAMPLES + APP_RADIO_TX_MIC_RAMP_SAMPLES)
+_Static_assert(APP_RADIO_TX_MIC_RAMP_SAMPLES > 0u,
+               "tx mic ramp must not be empty");
+
+/* Samples consumed by the TX microphone entry gate; fully open at
+ * APP_RADIO_TX_MIC_GATE_SAMPLES. Written by the audio ISR and reset on entry. */
+static volatile uint32_t s_tx_mic_gate_pos;
+
+/* TX stall guard: TIM7 watches main-loop and audio-block heartbeats and the
+ * ADC fault latch, and drops the PA if any of them trips in TX. Emergency RX is
+ * then completed in main loop. */
 #define APP_RADIO_TX_GUARD_TIMEOUT_MS 150u
 
 /* Graceful TX exit timing. The ramp length is tune on hardware; the transport
@@ -723,7 +745,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
 
     switch (tx_in) {
     case APP_RADIO_TX_IN_MIC:
-        mic_pre   = 10.0f;
+        mic_pre   = 3.0f;
         left_in_k = audio_in_q31_to_f;
         break;
     case APP_RADIO_TX_IN_USB:
@@ -750,9 +772,30 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         s_mic_audio[i] = (float)in_audio_buf[2 * i] * left_in_k;
     }
 
-    /* Microphone EQ applies to both microphone branches: transmit and voice
-     * recording. The USB and host inputs bypass it. */
-    if (mic_active) {
+    if (tx_in == APP_RADIO_TX_IN_MIC &&
+        s_tx_mic_gate_pos < APP_RADIO_TX_MIC_GATE_SAMPLES) {
+        for (size_t i = 0; i < n_samples; i++) {
+            uint32_t pos = s_tx_mic_gate_pos;
+            float gain;
+
+            if (pos >= APP_RADIO_TX_MIC_GATE_SAMPLES) {
+                break;
+            }
+            if (pos < APP_RADIO_TX_MIC_MUTE_SAMPLES) {
+                gain = 0.0f;
+            } else {
+                gain = (float)(pos - APP_RADIO_TX_MIC_MUTE_SAMPLES + 1u) /
+                       (float)APP_RADIO_TX_MIC_RAMP_SAMPLES;
+            }
+            s_mic_audio[i] *= gain;
+            s_tx_mic_gate_pos = pos + 1u;
+        }
+    }
+
+    /* Microphone EQ for the receive-side microphone branches: voice recording
+     * and the host MIC tap. In transmit it runs after the compressor in
+     * Sdr_Tx_Process. The USB and host inputs bypass it. */
+    if (mic_active && s_radio_mode != APP_RADIO_MODE_TX) {
         if (s_applied_mic == (uint8_t)APP_RADIO_MIC_HANDLE) {
             // App_MicPre_Process(s_mic_audio, n_samples);
         }
@@ -1156,6 +1199,14 @@ static void tx_guard_tick(void *ctx) {
     if (s_tx_guard_tripped) {
         return;
     }
+    if (Drv_AdcMon_HasFault()) {
+        s_tx_guard_tripped = true;
+        LOG_WARN("adc fault, pa off");
+        Bsp_Board_RfKill();
+        Drv_Fpga_SetTxActive(0);
+        App_Ptt_ForceRx();
+        return;
+    }
     now = Bsp_Time_GetCycles();
     if ((uint32_t)(now - s_main_loop_cycles) > s_tx_guard_timeout_cycles ||
         (uint32_t)(now - s_audio_block_cycles) > s_tx_guard_timeout_cycles) {
@@ -1269,6 +1320,12 @@ static void radio_rx_hardware_commit(void) {
 }
 
 static void radio_mode_commit_tail(AppRadioMode from, AppRadioMode to) {
+    if (from != APP_RADIO_MODE_TX && to == APP_RADIO_MODE_TX) {
+        uint32_t key = Bsp_Irq_SaveAudio();
+
+        s_tx_mic_gate_pos = 0u;
+        Bsp_Irq_RestoreAudio(key);
+    }
     s_radio_mode = to;
     s_tx_muted_stream = false;
     if (from == APP_RADIO_MODE_TX && to != APP_RADIO_MODE_TX) {
@@ -1390,6 +1447,7 @@ int App_Radio_Init(void) {
 
     s_tx_emergency    = false;
     s_tx_mute_hold    = false;
+    s_tx_mic_gate_pos = APP_RADIO_TX_MIC_GATE_SAMPLES;
     s_tx_source_last  = APP_PTT_SOURCE_NONE;
     s_tx_exit.phase           = APP_RADIO_TX_EXIT_NONE;
     s_tx_exit.ramp_done       = false;
@@ -1415,6 +1473,8 @@ int App_Radio_Init(void) {
     Sdr_Resample_Init();
     Sdr_SSB_Init();
     Sdr_CW_Init();
+    Sdr_CwDecoder_Init();
+    Sdr_Limiter_Init();
     Sdr_AM_Init();
     Sdr_NBFM_Init();
     Sdr_WFM_Init();
@@ -1529,8 +1589,9 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
             LOG_WARN("tx refused: host configuration not loaded");
             return -1;
         }
-        if (!Drv_PaBias_IsEnabled()) {
-            LOG_WARN("tx refused: pa bias not available");
+        if (App_TxLatch_IsBlocked()) {
+            LOG_WARN("tx refused: boot latch faults 0x%02X",
+                     (unsigned)App_TxLatch_GetFaults());
             return -1;
         }
         if (App_Protect_IsTxInhibited()) {

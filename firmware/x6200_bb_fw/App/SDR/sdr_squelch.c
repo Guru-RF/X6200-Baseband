@@ -139,12 +139,12 @@ void Sdr_Squelch_Init(void) {
 }
 
 void Sdr_Squelch_Configure(bool enable, uint8_t threshold, uint8_t threshold_fm) {
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     s_enabled = enable;
     s_thr     = threshold;
     s_thr_fm  = threshold_fm;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void Sdr_Squelch_Process(float *audio48, uint32_t n) {

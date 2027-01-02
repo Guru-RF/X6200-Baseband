@@ -38,9 +38,9 @@ void Sdr_Audio_Decim_Init(SdrAudioDecim *d, float32_t *state)
 
 void Sdr_Audio_Decim_Reset(SdrAudioDecim *d)
 {
-    uint32_t mask = Bsp_Irq_SaveLow();
+    uint32_t mask = Bsp_Irq_SaveAudio();
     d->reset_pending = true;
-    Bsp_Irq_RestoreLow(mask);
+    Bsp_Irq_RestoreAudio(mask);
 }
 
 uint32_t Sdr_Audio_Decim_Process(SdrAudioDecim *d, const float *in,
@@ -85,9 +85,9 @@ void Sdr_Audio_Interp_Init12To24(SdrAudioInterp *r, float32_t *state)
 
 void Sdr_Audio_Interp_Reset(SdrAudioInterp *r)
 {
-    uint32_t mask = Bsp_Irq_SaveLow();
+    uint32_t mask = Bsp_Irq_SaveAudio();
     r->reset_pending = true;
-    Bsp_Irq_RestoreLow(mask);
+    Bsp_Irq_RestoreAudio(mask);
 }
 
 uint32_t Sdr_Audio_Interp_Process(SdrAudioInterp *r, const float *in,

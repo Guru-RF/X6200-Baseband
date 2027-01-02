@@ -153,7 +153,7 @@ void Sdr_Notch_SetParams(SdrNotchMode mode, float center, float width) {
     float gain = (1.0f + k2) / 2.0f;
     float an   = center_to_an(center);
 
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     bool width_changed = s_state.width != width;
     bool mode_changed  = s_state.mode != mode;
@@ -184,7 +184,7 @@ void Sdr_Notch_SetParams(SdrNotchMode mode, float center, float width) {
             break;
     }
 
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 

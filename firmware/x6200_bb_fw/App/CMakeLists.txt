@@ -29,6 +29,7 @@ add_library(App STATIC
     app_pa_temp_comp.c
     app_telemetry.c
     app_tx_monitor.c
+    app_tx_latch.c
     app_hostcmd.c
     app_hostlink.c
     app_hostlink_ext.c

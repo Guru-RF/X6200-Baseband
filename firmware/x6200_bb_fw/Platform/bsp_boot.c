@@ -167,6 +167,10 @@ void Bsp_Boot_EnterIap(void) {
     }
     boot_trace(1);
 
+    /* Stop the application timers so no sample, ADC fault or TX guard action
+     * fires while the board sits without PMIC rails and DMA clocks. */
+    Bsp_Time_StopAll();
+
     /* AUX (USART2) is the request side and comes down first; DEBUG (USART1)
      * is left running. */
     Bsp_Uart_Shutdown(BSP_UART_AUX);

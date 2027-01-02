@@ -16,6 +16,7 @@
 #include "app_stream.h"
 #include "app_telemetry.h"
 #include "bsp_cordic.h"
+#include "bsp_irq.h"
 #include "bsp_time.h"
 #include "drv_codec.h"
 #include "sdr_agc.h"
@@ -160,11 +161,43 @@ static double data_signal(double t) /* t in bits */
 
 static float audio[DRV_CODEC_BLOCK_FRAMES];
 
+static void read_report(uint8_t got[REPORT_BYTES]);
+
+/* The host link reads the report in an interrupt that can come in the middle of
+ * the receiver's. So the report may only change while that one is masked, or the
+ * host gets the old hour with the new minute. The age (bytes 8 to 11) runs by
+ * itself. */
+static uint8_t seen[REPORT_BYTES];
+static bool    torn;
+
+static void check_report_unchanged(void)
+{
+    uint8_t now[REPORT_BYTES];
+
+    read_report(now);
+    torn = torn || memcmp(now, seen, 8u) != 0 || memcmp(now + 12, seen + 12, REPORT_BYTES - 12u) != 0;
+}
+
+static void on_irq_mask(int masked)
+{
+    g_test_irq_hook = NULL; /* reading the report masks it too */
+    if (masked != 0) {
+        check_report_unchanged();
+    } else {
+        read_report(seen);
+    }
+    g_test_irq_hook = on_irq_mask;
+}
+
 static void receive(float *i, float *q)
 {
     Sdr_IQ_Data iq = { i, q, BLOCK };
 
+    read_report(seen);
+    g_test_irq_hook = on_irq_mask;
     Sdr_WFM_Demod(&iq, audio);
+    g_test_irq_hook = NULL;
+    check_report_unchanged();
 }
 
 /* One block of the station: 75 kHz full deviation, RDS at 2 kHz, tuned 3 kHz off. */
@@ -594,6 +627,7 @@ int main(void)
     test_retune();
     test_age_limit();
     test_where_it_runs();
+    CHECK(!torn, "the report changed while the host link could have read it");
     if (failures == 0) {
         printf("test_rds: all pass\n");
     }

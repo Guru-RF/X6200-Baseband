@@ -77,6 +77,17 @@ Why: polling in the main loop cannot recover an edge that was never captured.
 Consequence: when adding an edge-driven input, place its priority deliberately
 relative to the sample ISR and verify on hardware that every edge is captured.
 
+### The host link interrupts the audio
+Context: the host holds the I2C bus while the firmware answers, and gives up
+after a while. The host link used to sit below the audio interrupt, so a long
+audio block could cost the host a read.
+Decision: I2C3 has priority 1, above the audio DMA (2) and next to the ADC
+monitor and the TX guard.
+Why: its hooks are short copies, which the audio can wait for.
+Consequence: whatever the read hook sends can change under it unless the writer
+masks the I2C3 interrupt. Write it in `Bsp_Irq_SaveLow()`, also from the audio
+interrupt: `Bsp_Irq_SaveAudio()` does not hold the host link off.
+
 ## Host interface and radio state
 
 ### Radio state is staged, then committed by diff
@@ -307,12 +318,14 @@ Consequence: a new regulation or protection layer composes with `min` and must b
 an absolute gain limit; never multiply two regulators together.
 
 ### The transmitted signal is a scaled copy of a unit-scale input
-Context: the modulator, the microphone audio compressor and voice clipper, and
-the mode-specific headroom all act on the TX signal before the FPGA.
+Context: the modulator, the microphone audio compressor and voice clipper, the
+mode-specific headroom and the AM/FM peak limiter all act on the TX signal before
+the FPGA.
 Decision: the modulator output is normalized to unit scale (FM is constant
 modulus at that level). The microphone compressor may drive slightly above it and
-the voice clipper trims the excess; AM and FM additionally lower the level so
-peaks that re-grow after the clipper and the channel filter do not overmodulate.
+the voice clipper trims the excess; AM and FM additionally lower the level and
+end in a look-ahead limiter, so peaks that re-grow after the clipper and the
+channel filter do not overmodulate.
 The single shift into the Q1.31 domain is applied once, at the float-to-fixed
 boundary, and the spectrum is taken from this pre-ALC normalized signal.
 Why: one normalized domain keeps the ALC transfer and the per-band level

@@ -19,6 +19,7 @@
 #include "drv_fpga.h"
 #include "sdr_agc.h"
 #include "sdr_cw.h"
+#include "sdr_cw_decoder.h"
 #include "sdr_rds.h"
 #include "sdr_rx.h"
 #include "sdr_spectrum.h"
@@ -67,6 +68,9 @@ void Sdr_CW_SetPaddleMode(SdrCwPaddleMode mode) { (void)mode; }
 void Sdr_CW_SetQskTimeAndRatio(uint32_t qsk_ms, uint32_t ratio_x10) { (void)qsk_ms; (void)ratio_x10; }
 void Sdr_CW_SetSidetoneVolume(uint8_t cwvol) { (void)cwvol; }
 void Sdr_CW_SetTraining(bool training) { (void)training; }
+void Sdr_CwDecoder_SetEnabled(bool enabled) { (void)enabled; }
+void Sdr_CwDecoder_SetThresholdDb(float db) { (void)db; }
+void Sdr_CwDecoder_NotifyRetune(void) {}
 bool Sdr_Rx_ClampFftdec(SdrModulation mode, uint8_t *fftdec) { (void)mode; (void)fftdec; return true; }
 void Sdr_Rx_SetConfig(const SdrRxCfg *cfg) { (void)cfg; }
 void Sdr_Spectrum_NotifyRetune(void) {}

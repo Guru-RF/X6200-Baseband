@@ -55,23 +55,23 @@ void App_MicPre_Init(void)
 
 void App_MicPre_Reset(void)
 {
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     reset_state();
 
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void App_MicPre_SetEnabled(bool enabled)
 {
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     if (enabled != s_enabled) {
         s_enabled = enabled;
         reset_state();
     }
 
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void App_MicPre_Process(float *samples, uint32_t n)

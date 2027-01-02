@@ -10,6 +10,7 @@
 #include "bsp_irq.h"
 #include "app_event.h"
 #include "drv_codec.h"
+#include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_iir.h"
 #include "sdr_resample.h"
@@ -78,7 +79,6 @@ static uint32_t s_filter_low_hz  = SDR_TX_FILTER_LOW_DEFAULT_HZ;
 static uint32_t s_filter_high_hz = SDR_TX_FILTER_HIGH_DEFAULT_HZ;
 
 static SdrSoftClipperConfig s_clipper_voice_cfg;
-static SdrSoftClipperConfig s_clipper_am_cfg;
 
 static float s_audio_bpf[DRV_CODEC_BLOCK_FRAMES] __attribute__((aligned(32)));
 static float s_audio_dsp[SDR_AUDIO_BLOCK_24K] __attribute__((aligned(32)));
@@ -91,6 +91,7 @@ static struct {
 
 static struct {
     bool reset_bpf;
+    bool reset_mic_eq;
     bool filter_switch;
 } s_pending;
 
@@ -142,12 +143,17 @@ static void reset_bpf(void) {
 
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
+    bool mode_changed = evt->mode != s_state.radio_mode;
+    uint32_t key = Bsp_Irq_SaveAudio();
+
     if (evt->mode == APP_RADIO_MODE_RX) {
         // Leaving TX
-        uint32_t key = Bsp_Irq_SaveLow();
         s_pending.reset_bpf = true;
-        Bsp_Irq_RestoreLow(key);
     }
+    if (mode_changed) {
+        s_pending.reset_mic_eq = true;
+    }
+    Bsp_Irq_RestoreAudio(key);
     s_state.radio_mode = evt->mode;
 }
 
@@ -173,8 +179,6 @@ void Sdr_Tx_Init(void)
 
     // Soft clip voice
     Sdr_SoftClipper_Setup(&s_clipper_voice_cfg, 1.26f, 1.41f, false);
-    // Asymmetric clipper for AM
-    Sdr_SoftClipper_Setup(&s_clipper_am_cfg, 0.95f, 1.0f, true);
 
     if (App_Event_SubscribeRxTx(on_rx_tx, NULL)) {
         LOG_ERROR("App_Event_SubscribeRxTx failed");
@@ -199,27 +203,27 @@ void Sdr_Tx_SetFilterFreq(uint32_t low_hz, uint32_t high_hz)
         return;
     }
 
-    key           = Bsp_Irq_SaveLow();
+    key           = Bsp_Irq_SaveAudio();
     s_filter_busy = true;
     shadow_id     = s_filter_id ^ 1u;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     if (!tx_design_bpf(shadow_id, low_hz, high_hz)) {
         LOG_WARN("TX filter design failed (%u..%u Hz), keeping %u..%u",
                  (unsigned)low_hz, (unsigned)high_hz,
                  (unsigned)s_filter_low_hz, (unsigned)s_filter_high_hz);
-        key = Bsp_Irq_SaveLow();
+        key = Bsp_Irq_SaveAudio();
         s_filter_busy = false;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         return;
     }
 
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     s_filter_busy           = false;
     s_pending.filter_switch = true;
     s_filter_low_hz         = low_hz;
     s_filter_high_hz        = high_hz;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 
     Sdr_Cessb_SetBand(low_hz, high_hz);
 }
@@ -254,6 +258,10 @@ static void apply_pending(void) {
         s_pending.reset_bpf = false;
         reset_bpf();
     }
+    if (s_pending.reset_mic_eq) {
+        s_pending.reset_mic_eq = false;
+        Sdr_AudioEq_Reset(SDR_AUDIO_EQ_MIC);
+    }
 }
 
 void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
@@ -287,8 +295,12 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
         if (mic_input) {
             arm_biquad_cascade_df1_f32(&s_lpf1_inst, s_audio_bpf, s_audio_bpf, n);
             Sdr_PhaseRotator_Process(s_audio_bpf, n);
-            Sdr_Compressor_Process(s_audio_bpf, n);
-            /* Monitor the compressed audio before the voice clipper */
+            if (mode != SDR_MOD_NFM) {
+                Sdr_Compressor_Process(s_audio_bpf, n);
+            }
+            Sdr_AudioEq_Process(SDR_AUDIO_EQ_MIC, s_audio_bpf, n);
+            /* Monitor the compressed and equalized audio before the voice
+             * clipper */
             arm_copy_f32(s_audio_bpf, monitor, n);
             Sdr_SoftClipper_Process(&s_clipper_voice_cfg, s_audio_bpf,
                                     s_audio_bpf, n);
@@ -347,7 +359,6 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
     case SDR_MOD_SAM:
         /* Amplitude after compressor and voice clipper can be up to +3 dB above 0 */
         arm_scale_f32(audio_dsp, 0.707f, audio_dsp, audio_n);
-        Sdr_SoftClipper_Process(&s_clipper_am_cfg, audio_dsp, audio_dsp, n);
         Sdr_AM_Mod(audio_dsp, &iq);
         break;
         case SDR_MOD_NFM:

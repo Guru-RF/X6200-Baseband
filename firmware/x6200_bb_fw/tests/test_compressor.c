@@ -327,7 +327,8 @@ static void test_silent_pauses(void)
           "bursts with silent pauses: %+.1f dB after 30 s", (double)(last - first));
 }
 
-/* However quiet the background, the threshold stops 30 dB under its default. */
+/* However quiet the background, the threshold stops 21 dB under its default,
+ * at the floor that bounds the makeup gain. */
 static void test_threshold_floor(void)
 {
     SdrCompressorStats st;
@@ -338,7 +339,7 @@ static void test_threshold_floor(void)
     th_default = st.threshold;
     play(HISS, -72.0f, 0.0, 10.0, NULL);
     Sdr_Compressor_GetStats(&st);
-    CHECK(st.threshold > th_default - 30.5f,
+    CHECK(st.threshold > th_default - 21.5f,
           "-72 dBFS noise: threshold fell from %.1f to %.1f dB",
           (double)th_default, (double)st.threshold);
 }

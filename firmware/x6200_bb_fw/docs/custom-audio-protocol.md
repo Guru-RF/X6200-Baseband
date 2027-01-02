@@ -173,10 +173,13 @@ frames are dropped.
   either tap.
 - `PLAY` (host to firmware): played on the speaker/headphones in place of the
   local receive audio, including the voice-recording monitor.
-- `MIC` (firmware to host): the microphone audio shaped by the microphone
-  equalizer but before the transmit preamp and compressor, so a host that loops
-  it back through the transmit chain does not clip; produced whenever the
-  microphone is the active capture source.
+- `MIC` (firmware to host): the microphone audio without the transmit preamp
+  and compressor; on receive (voice recording) it includes the microphone
+  equalizer, on transmit it is raw and the equalizer runs later in the transmit
+  chain, so a host that loops it back does not clip. The first 5.3 ms of a
+  transmission are silent and the next 5.3 ms fade in, which takes out the click
+  of the PTT button. Produced whenever the microphone is the active capture
+  source.
 - `TXIN` (host to firmware): fed to the modulator in place of the microphone, in
   any transmit mode that carries modulator audio.
 

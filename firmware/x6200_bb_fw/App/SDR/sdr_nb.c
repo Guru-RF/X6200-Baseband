@@ -301,7 +301,7 @@ void Sdr_NB_SetParams(bool enabled, uint8_t width, uint8_t threshold) {
     uint32_t width_pre  = MIN(w / 2u + 5u, NB_BUF_SIZE / 2u - 1u);
     uint32_t width_post = w;
 
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     bool transition = (enabled != s_nb.enabled);
     s_nb.enabled = enabled;
@@ -323,7 +323,7 @@ void Sdr_NB_SetParams(bool enabled, uint8_t width, uint8_t threshold) {
         s_nb.pwr_avg_last = 0.0f;
     }
 
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 void Sdr_NB_Process(const Sdr_IQ_Data *iq) {

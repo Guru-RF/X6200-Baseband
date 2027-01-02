@@ -84,9 +84,9 @@ static float first_order_iir(FirstOrderIIR *f, float x) {
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
     if (s_state.radio_mode != evt->mode) {
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         s_pending.reset_rx = true;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     }
     s_state.radio_mode = evt->mode;
 }
@@ -94,9 +94,9 @@ static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
 static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
     (void)user;
     if (cfg->rx_mode != s_state.rx_mode) {
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         s_pending.reset_rx = true;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         s_state.rx_mode = cfg->rx_mode;
     }
 }

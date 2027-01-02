@@ -42,10 +42,10 @@
 #define BOARD_POWER_OFF_SETTLE_MS    3000u
 
 /*
- * Auto power-off tuning (host-link watchdog; total no-host window is roughly
- * the three below added together).
+ * Host-link watchdog: a silence of BOARD_HOST_IDLE_MS means the host is gone
+ * (forces RX out of TX) and arms the auto-off grace and countdown below.
  */
-#define BOARD_AUTO_OFF_IDLE_MS       3000u  /* no host frame -> arm */
+#define BOARD_HOST_IDLE_MS           1200u
 #define BOARD_AUTO_OFF_GRACE_S       10u    /* pause after armed */
 #define BOARD_AUTO_OFF_COUNTDOWN_S   180u   /* countdown before power-off */
 

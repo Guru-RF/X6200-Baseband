@@ -3,8 +3,8 @@
  *
  * Runs the real firmware sources (sdr_tx.c, sdr_cessb.c, sdr_ssb.c,
  * sdr_sideband.c, sdr_resample.c, sdr_iir.c, sdr_compressor.c,
- * sdr_soft_clipper.c, sdr_audio_resample.c, app_alc.c and the CMSIS-DSP
- * kernels they call) block by block, in the order radio_block_cb() and
+ * sdr_soft_clipper.c, sdr_audio_eq.c, sdr_audio_resample.c, app_alc.c and the
+ * CMSIS-DSP kernels they call) block by block, in the order radio_block_cb() and
  * App_Radio_TxPublish() use, and dumps the signal after each stage.  Only the
  * platform edge is stubbed: interrupts, logging, the event bus, the modulators
  * of the modes that are not under test, and the PA with its power detector.
@@ -21,7 +21,8 @@
  *   cessb=0|1         (1)   level=<dB> (0.0)
  *   input=host|mic|txin (host)
  *              host: line-in, mic_input = false (HPF and LPF only).
- *              mic, txin: mic_input = true (LPF1, compressor, soft clipper),
+ *              mic, txin: mic_input = true (LPF1, compressor, mic EQ, soft
+ *              clipper),
  *              as app_radio.c passes it for the microphone and the TXIN route.
  *   comp=0|1          (0)   compressor enable (host cmd25 "cmpe")
  *   low=<Hz> high=<Hz>      TX filter; default is the firmware default
@@ -312,6 +313,7 @@ int main(int argc, char **argv)
     /* Same order as the firmware start-up for the parts used here. */
     Sdr_Resample_Init();
     Sdr_SSB_Init();
+    Sdr_AudioEq_Init();
     Sdr_Tx_Init();
     Sdr_Audio_Interp_Init24To48(&txin_interp, interp_state);
     if (arg_get(argc, argv, "low", NULL) != NULL &&

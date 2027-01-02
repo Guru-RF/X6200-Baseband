@@ -141,7 +141,7 @@ void App_PaTempComp_GetStatus(AppPaTempCompStatus *out) {
     if (out == 0) {
         return;
     }
-    irq = Bsp_Irq_SaveLow();
+    irq = Bsp_Irq_SaveAudio();
     out->ema_mc = s_temp_ema_mc;
     out->target_final_q8 = s_target_final_q8;
     out->applied_final_q8 = s_applied_final_q8;
@@ -149,5 +149,5 @@ void App_PaTempComp_GetStatus(AppPaTempCompStatus *out) {
     out->applied_drive_q8 = s_applied_drive_q8;
     out->valid = s_temp_valid;
     out->seeded = s_seeded;
-    Bsp_Irq_RestoreLow(irq);
+    Bsp_Irq_RestoreAudio(irq);
 }

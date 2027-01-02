@@ -136,30 +136,30 @@ int Drv_PaBias_Init(uint8_t hw_rev, uint16_t bias_drive, uint16_t bias_final) {
 }
 
 int Drv_PaBias_SetBias(uint16_t bias_drive, uint16_t bias_final) {
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
     int      rc;
 
     s_bias_drive = bias_drive;
     s_bias_final = bias_final;
 
     if (!s_initialized) {
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         LOG_ERROR("PA bias not initialized");
         return -1;
     }
     if (!s_enabled) {
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         LOG_WARN("PA bias set refused: hw rev %u, DAC writes prohibited",
                  (unsigned)s_hw_rev);
         return -1;
     }
     rc = apply_bias();
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
     return rc;
 }
 
 int Drv_PaBias_SetOff(bool drive_off, bool final_off) {
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
     bool     changed = (s_drive_off != drive_off) || (s_final_off != final_off);
     int      rc;
 
@@ -167,12 +167,12 @@ int Drv_PaBias_SetOff(bool drive_off, bool final_off) {
     s_final_off = final_off;
 
     if (!s_initialized) {
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         LOG_ERROR("PA bias not initialized");
         return -1;
     }
     if (!s_enabled) {
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         if (changed) {
             LOG_WARN("PA bias OFF refused: hw rev %u, DAC writes prohibited",
                      (unsigned)s_hw_rev);
@@ -180,18 +180,18 @@ int Drv_PaBias_SetOff(bool drive_off, bool final_off) {
         return -1;
     }
     if (!changed) {
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         return 0;
     }
     rc = apply_bias();
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
     LOG_INFO("PA bias drive %s final %s", drive_off ? "OFF" : "ON",
              final_off ? "OFF" : "ON");
     return rc;
 }
 
 void Drv_PaBias_GetOff(bool *drive_off, bool *final_off) {
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
 
     if (drive_off != 0) {
         *drive_off = s_drive_off;
@@ -199,7 +199,7 @@ void Drv_PaBias_GetOff(bool *drive_off, bool *final_off) {
     if (final_off != 0) {
         *final_off = s_final_off;
     }
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 int Drv_PaBias_SetOffset(int16_t drive_offset, int16_t final_offset) {
@@ -214,13 +214,13 @@ int Drv_PaBias_SetOffset(int16_t drive_offset, int16_t final_offset) {
         final_offset = 0;
     }
 
-    key = Bsp_Irq_SaveLow();
+    key = Bsp_Irq_SaveAudio();
     if (!s_initialized || !s_enabled) {
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         return -1;
     }
     if (s_drive_offset == drive_offset && s_final_offset == final_offset) {
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
         return 0;
     }
 
@@ -238,7 +238,7 @@ int Drv_PaBias_SetOffset(int16_t drive_offset, int16_t final_offset) {
                          dac_code(s_final_applied)) != HAL_OK) {
         rc = -1;
     }
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
     return rc;
 }
 

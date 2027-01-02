@@ -27,6 +27,7 @@
 #include "bsp_crc.h"
 #include "bsp_log.h"
 #include "drv_codec.h"
+#include "drv_fpga.h"
 #include "drv_hm_key.h"
 #include "sdr_am.h"
 #include "sdr_cessb.h"
@@ -100,6 +101,9 @@ void Sdr_NBFM_Mod(const float *audio, Sdr_IQ_Data *out) { (void)audio; (void)out
 void Sdr_CW_Mod(const float *audio, Sdr_IQ_Data *out) { (void)audio; (void)out; }
 int Bsp_Log_Print(BspLogLevel level, const char *tag, const char *fmt, ...)
 { (void)level; (void)tag; (void)fmt; return 0; }
+
+static DrvFpgaStatus fpga;
+void Drv_Fpga_GetStatus(DrvFpgaStatus *out) { *out = fpga; }
 
 #define GIVES(type, name, value) type name(void) { return value; }
 GIVES(SdrModulation, App_RadioState_GetRxMode, SDR_MOD_USB)
@@ -285,6 +289,45 @@ static void test_v1_level(void)
     App_Telemetry_SetProfile(0u);
 }
 
+/* The receive ADC at full scale, 14 bits in the top of a 16-bit word, sets bit 8
+ * of the flag word in both packets. Nothing else moves, and the bit goes out
+ * again with the overload. */
+static void test_adc_overload(void)
+{
+    static const struct { int16_t min, max; bool over; } adc[] = {
+        { -32764, 32760, false }, { -32764, 32764, true }, { -32768, 32760, true }, { -32768, 32764, true },
+    };
+    static const struct { unsigned size, flags, crc; } layout[] = { { 552u, 0x204u, 0x224u }, { 1064u, 0x404u, 0x424u } };
+
+    for (unsigned v = 0; v < 2u; v++) {
+        App_Telemetry_SetProfile((uint8_t)v);
+        for (unsigned n = 0; n < sizeof(adc) / sizeof(adc[0]); n++) {
+            static uint8_t quiet[sizeof(packet)];
+            uint8_t       *flags = packet + layout[v].flags;
+
+            fpga.adc_min = fpga.adc_max = 0;
+            spectrum_ready();
+            memcpy(quiet, packet, sizeof(quiet));
+            uint32_t before = word(quiet + layout[v].flags);
+
+            fpga.adc_min = adc[n].min;
+            fpga.adc_max = adc[n].max;
+            spectrum_ready();
+            CHECK(packet_len == layout[v].size, "profile %u: %u bytes", v, (unsigned)packet_len);
+            CHECK((before & 0x100u) == 0u && word(flags) == (before | (adc[n].over ? 0x100u : 0u)),
+                  "profile %u, ADC %d to %d: flags 0x%X after 0x%X", v, adc[n].min, adc[n].max,
+                  (unsigned)word(flags), (unsigned)before);
+            CHECK(word(packet + layout[v].crc) == crc32(packet, layout[v].crc), "profile %u: CRC mismatch", v);
+            memcpy(flags, quiet + layout[v].flags, 4u);
+            CHECK(memcmp(packet, quiet, layout[v].crc) == 0, "profile %u: an overload changed more than its bit", v);
+        }
+        fpga.adc_min = fpga.adc_max = 0;
+        spectrum_ready();
+        CHECK((word(packet + layout[v].flags) & 0x100u) == 0u, "profile %u: the overload bit stays on", v);
+    }
+    App_Telemetry_SetProfile(0u);
+}
+
 int main(void)
 {
     Sdr_Resample_Init();
@@ -302,6 +345,7 @@ int main(void)
     test_modes();
     test_receive();
     test_v1_level();
+    test_adc_overload();
 
     if (failures != 0) {
         printf("test_telemetry: %d failure(s)\n", failures);

@@ -8,6 +8,7 @@ target_sources(App PRIVATE
     sdr_ssb.c
     sdr_cessb.c
     sdr_cw.c
+    sdr_cw_decoder.c
     sdr_am.c
     sdr_fm_disc.c
     sdr_nbfm.c
@@ -25,6 +26,7 @@ target_sources(App PRIVATE
     sdr_compressor.c
     sdr_phase_rotator.c
     sdr_soft_clipper.c
+    sdr_limiter.c
     sdr_notch.c
     sdr_nb.c
     sdr_two_tone.c

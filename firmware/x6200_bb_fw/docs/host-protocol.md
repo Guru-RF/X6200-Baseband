@@ -42,11 +42,19 @@ stream travel on a separate USART2 data link; see
 | `0x0000..0x0080` | 129 B | identity strings (see below) |
 | `0x0100..0x02FA` | 507 B | calibration block |
 | `0x2000` | 1 B | ready flag, reads `1` |
+| `0x3000..0x303F` | 64 B | decoded CW text ([CW decoder](#cw-decoder)) |
+| `0x3040..0x3043` | 4 B | decoded CW speed |
 | other | 1 B | one zero byte |
 
 The identity block (`0x0000..0x0080`) holds zero-terminated strings, each up to
 32 bytes: hardware version at `+0x01`, FPGA version at `+0x21`, firmware version
 at `+0x41`, firmware date at `+0x61`.
+
+Byte `0x0000` is the start-up fault mask: `0` when TX is available, otherwise one
+bit per start-up step that failed. TX stays refused for as long as any bit is set,
+until the next start. Bit 0 is the calibration block, 1 the FPGA, 2 the I/O
+expander, 3 the ADC monitor, 4 the PA bias DAC, 5 a hardware revision without PA
+bias support and 6 the protection tick.
 
 ### Write
 
@@ -121,6 +129,30 @@ ultimatic repeats the last-pressed paddle without alternation. Index 34
 (`0x0088`) carries the QSK hold-off and the dah/dot duration ratio; the hold-off
 is clamped between the minimum safe value and the maximum protocol value.
 
+### CW decoder
+
+In CW and CWR the firmware decodes the strongest Morse signal inside the receive
+filter, at most 600 Hz from the tuned frequency. Index 32 (`0x0080`) controls it:
+
+| Bits | Field |
+|---|---|
+| `0..7` | detection threshold over the noise, 0..50: 7 dB plus 0.5 dB per step, so 7..32 dB; a higher value counts as 50 |
+| `8` | enable |
+
+The decoder is on, with `0x23` (24.5 dB) as threshold, until the host writes this
+word. A value without bit 8 switches it off, also when the host only meant to set
+the threshold.
+
+| Address | Type | Contents |
+|---|---|---|
+| `0x3000` | 64 B | the last 63 characters, zero-terminated; once it is full, the oldest one drops out at the front |
+| `0x3040` | f32 | speed in WPM, IEEE 754, little-endian; 0 when nothing has been decoded yet |
+
+- Prosigns read as `<SK>`, `<AR>` and so on, a sign that is not Morse as `<ERR>`.
+- Retuning, a filter change, a transmission and a change between CW and CWR keep
+  the text and the speed. Switching the decoder on or off and entering or leaving
+  CW clear both.
+
 ### ATU network command word
 
 Index 17 (`0x0044`) carries an explicit ATU network selection:
@@ -150,10 +182,13 @@ packet. The all-ones word is the never-written sentinel and is ignored.
 | `0x8009` | power off |
 | `0x800A` | enter the bootloader (IAP), with TX lines forced safe first |
 
-If hostlink frames stop while TX is keyed or a PTT request is active, the
-firmware forces RX and latches PTT until all sources are released. Ordinary read
-frames count as host activity. In RX with no active PTT the condition does
-nothing.
+When no hostlink frame has arrived for 1.2 s the host counts as gone. Reads and
+writes both count as host activity. TX is then forced to RX, a running ATU tune
+is aborted, and the host's own requests in command word 12 (`0x0030`: the three
+PTT bits, SWR scan and calibration TX) are cleared. A PTT on the radio itself
+stays latched off until it is released. A host that comes back and writes the
+word with a request still set keys TX again, so send the block at least once a
+second while transmitting. The same silence arms the auto-off countdown.
 
 ## Extended page
 
@@ -245,13 +280,21 @@ previous packet. The level is a signed byte.
   default. Each dB of that setting brings this point down by one. LSB-D and USB-D
   have no CESSB: there the ALC limits a signal above 0 dB.
 - On the microphone and `TXIN` the compressor and the voice clipper come first and
-  hold a hot signal down. In the host model, synthetic speech 20 dB too loud, where
-  the microphone's ADC starts to clip, reads up to +9 dB without the compressor and
-  up to +4 dB with it, the default. So a reading above 0 dB shows that the
+  hold a hot signal down. In the host model, synthetic speech that just reaches the
+  full scale of the microphone's ADC reads up to +7.5 dB without the compressor and
+  up to +5 dB with it, the default. So a reading above 0 dB shows that the
   microphone is hot, not by how much. The line inputs read true up to 0 dB, where
   their ADC starts to clip.
 - Older firmware without the meter sends `0` at `0x216` in the OEM packet,
   even on receive. Firmware with the meter sends `-128` on receive.
+
+### ADC overload
+
+Bit 8 of the flag word, at `0x204` in the OEM packet and at `0x404` in profile 1,
+says that the receive ADC reached full scale. The firmware looks at the lowest and
+the highest sample of each FPGA status read, so a peak shorter than the time
+between two reads counts too. The bit is off again once a read stayed below full
+scale. Older firmware always sends 0.
 
 ### RDS report
 

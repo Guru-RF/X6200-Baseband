@@ -19,20 +19,23 @@
 #include "app_scheduler.h"
 #include "app_stream.h"
 #include "app_telemetry.h"
+#include "app_tx_latch.h"
 #include "app_tx_monitor.h"
 #include "bsp_board.h"
 #include "bsp_exti.h"
 #include "bsp_gpio.h"
 #include "bsp_log.h"
 #include "bsp_time.h"
+#include "drv_adc_mon.h"
 #include "drv_codec.h"
 #include "drv_fpga.h"
-#include "drv_pa_bias.h"
 #include "sdr_agc.h"
 #include "sdr_am.h"
 #include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_cw.h"
+#include "sdr_cw_decoder.h"
+#include "sdr_limiter.h"
 #include "sdr_nb.h"
 #include "sdr_nbfm.h"
 #include "sdr_notch.h"
@@ -83,6 +86,11 @@ void test_irq_mask_changed(void)
     }
 }
 
+/* The ADC monitor's hardware fault, and the 1 ms guard that watches it in TX. */
+static bool                 adc_fault;
+static BspTimeTimerCallback tx_guard;
+bool Drv_AdcMon_HasFault(void) { return adc_fault; }
+
 /* The rest: a configured radio on 20 m USB, no fault, no audio. */
 #define DOES_NOTHING(name)       void name(void) {}
 #define IGNORES(name, type)      void name(type a) { (void)a; }
@@ -100,6 +108,8 @@ DOES_NOTHING(Sdr_AGC_ResetStats)
 DOES_NOTHING(Sdr_AM_Init)
 DOES_NOTHING(Sdr_AudioEq_Init)
 DOES_NOTHING(Sdr_CW_Init)
+DOES_NOTHING(Sdr_CwDecoder_Init)
+DOES_NOTHING(Sdr_Limiter_Init)
 DOES_NOTHING(Sdr_NBFM_Init)
 DOES_NOTHING(Sdr_NB_Init)
 DOES_NOTHING(Sdr_NR_Init)
@@ -136,7 +146,6 @@ GIVES(bool, App_RadioState_IsConfigured, true)
 GIVES(bool, App_RadioState_IsMuted, false)
 GIVES(bool, Bsp_Board_IsExtMicConnected, false)
 GIVES(bool, Bsp_Board_IsExtMicPttPressed, false)
-GIVES(bool, Drv_PaBias_IsEnabled, true)
 GIVES(bool, Sdr_AGC_IsEnabled, false)
 GIVES(bool, Sdr_Spectrum_Is_Noise_Valid, false)
 GIVES(float, App_RadioState_GetLeftDacScale, 0.0f)
@@ -154,7 +163,6 @@ GIVES(uint8_t, App_RadioState_GetImicg, 0u)
 GIVES(uint8_t, App_RadioState_GetLing, 0u)
 GIVES(uint8_t, App_RadioState_GetLoutg, 0u)
 GIVES(uint8_t, App_RadioState_GetMicSel, 0u)
-GIVES(uint8_t, App_Stream_GetHostAudioRoutes, 0u)
 GIVES(uint32_t, App_RadioRfPath_TxBlankRemainingMs, 0u)
 GIVES(uint32_t, App_RadioState_GetRxFreq, 14074000u)
 GIVES(uint32_t, App_RadioState_GetTxFreq, 14074000u)
@@ -176,7 +184,7 @@ int  Bsp_Exti_Register(uint16_t pin, BspExtiHandlerFn fn, void *ctx) { (void)pin
 int  Bsp_Log_Print(BspLogLevel level, const char *tag, const char *fmt, ...)
 { (void)level; (void)tag; (void)fmt; return 0; }
 int  Bsp_Time_StartTimer(BspTimeTimer timer, BspTimeTimerCallback callback, void *ctx)
-{ (void)timer; (void)callback; (void)ctx; return 0; }
+{ (void)ctx; if (timer == BSP_TIME_TIMER_TX_GUARD) { tx_guard = callback; } return 0; }
 GPIO_PinState Bsp_Gpio_Read(BspPin pin) { (void)pin; return GPIO_PIN_RESET; }
 void Bsp_Gpio_Write(BspPin pin, GPIO_PinState state) { (void)pin; (void)state; }
 int  Drv_Codec_SetHPLGain(bool on, int8_t level) { (void)on; (void)level; return 0; }
@@ -185,10 +193,22 @@ uint32_t Drv_Fpga_TxWrite(const int32_t *i, const int32_t *q, uint32_t count) { 
 void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) { (void)i; (void)q; (void)count; }
 void Sdr_Spectrum_AppendTx(const float *i, const float *q, uint32_t count) { (void)i; (void)q; (void)count; }
 
-/* Only linked in: the test does not run the audio interrupt itself. */
-int  Drv_Codec_SetBlockCallback(DrvCodecBlockCb cb, void *ctx) { (void)cb; (void)ctx; return 0; }
+/* The audio interrupt, which the test runs itself where it needs it: the host's
+ * TXIN stream carries a steady 0.25, and the test sees the lowest and the
+ * highest sample of a block that reaches the modulator. */
+static DrvCodecBlockCb audio_block;
+static uint8_t         routes;
+static float           mod_min, mod_max;
+int  Drv_Codec_SetBlockCallback(DrvCodecBlockCb cb, void *ctx) { audio_block = cb; (void)ctx; return 0; }
+uint8_t App_Stream_GetHostAudioRoutes(void) { return routes; }
 size_t App_Stream_ReadAudio(uint8_t type, int16_t *pcm, size_t samples)
-{ (void)type; (void)pcm; (void)samples; return 0u; }
+{
+    (void)type;
+    for (size_t k = 0u; k < samples; k++) {
+        pcm[k] = 8192;
+    }
+    return samples;
+}
 void App_Stream_SendAudio(uint8_t type, const int16_t *pcm, size_t samples) { (void)type; (void)pcm; (void)samples; }
 void Sdr_AudioEq_Process(SdrAudioEqProfile profile, float *samples, uint32_t size)
 { (void)profile; (void)samples; (void)size; }
@@ -197,13 +217,26 @@ uint32_t Sdr_Audio_Decim_Process(SdrAudioDecim *d, const float *in, uint32_t in_
 { (void)d; (void)in; (void)in_size; (void)out; return 0u; }
 void Sdr_Audio_Interp_Init24To48(SdrAudioInterp *r, float32_t *state) { (void)r; (void)state; }
 uint32_t Sdr_Audio_Interp_Process(SdrAudioInterp *r, const float *in, uint32_t in_size, float *out)
-{ (void)r; (void)in; (void)in_size; (void)out; return 0u; }
+{
+    (void)r;
+    for (uint32_t k = 0u; k < 2u * in_size; k++) {
+        out[k] = in[k / 2u];
+    }
+    return 2u * in_size;
+}
 bool Sdr_Rx_Process(float *audio48, uint32_t n) { (void)audio48; (void)n; return false; }
 void Sdr_Rx_SetAudioTap(SdrRxAudioTapFn fn, void *ctx) { (void)fn; (void)ctx; }
 void Sdr_TwoTone_Process(uint32_t n, float *out_i, float *out_q) { (void)n; (void)out_i; (void)out_q; }
 void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode, bool mic_input, float *out_i, float *out_q,
                     float *monitor)
-{ (void)audio48; (void)n; (void)mode; (void)mic_input; (void)out_i; (void)out_q; (void)monitor; }
+{
+    (void)mode; (void)mic_input; (void)out_i; (void)out_q; (void)monitor;
+    mod_min = mod_max = audio48[0];
+    for (uint32_t k = 1u; k < n; k++) {
+        mod_min = audio48[k] < mod_min ? audio48[k] : mod_min;
+        mod_max = audio48[k] > mod_max ? audio48[k] : mod_max;
+    }
+}
 
 /* The main loop, with a millisecond of samples to the FPGA while in TX: they
  * move the ramp of a TX exit. */
@@ -250,15 +283,64 @@ static void ptt(bool on)
     run(100);
 }
 
+/* The click of the PTT button is in the first microphone samples of a
+ * transmission: four blocks are silent, the next four fade in. What the host
+ * sends on TXIN has no click and starts at once. */
+static void check_mic_gate(const char *step, bool txin)
+{
+    static int32_t in[2u * DRV_CODEC_BLOCK_FRAMES], out[2u * DRV_CODEC_BLOCK_FRAMES];
+    float          before = 0.0f;
+
+    for (uint32_t k = 0u; k < DRV_CODEC_BLOCK_FRAMES; k++) {
+        in[2u * k] = 1 << 28;
+    }
+    routes = txin ? APP_STREAM_ROUTE_TXIN : 0u;
+    ptt(true);
+    for (int b = 0; b < 10; b++) {
+        audio_block(in, out, DRV_CODEC_BLOCK_FRAMES, 0);
+        bool steady = mod_min == mod_max && mod_min > 0.0f;
+        bool ok     = txin    ? steady
+                      : b < 4 ? mod_min == 0.0f && mod_max == 0.0f
+                      : b < 8 ? mod_min > before && mod_max > mod_min
+                              : steady && mod_min >= before;
+        if (!ok) {
+            failures++;
+            printf("FAIL: %s, block %d: %.3f to %.3f reaches the modulator\n", step, b, (double)mod_min,
+                   (double)mod_max);
+        }
+        before = mod_max;
+    }
+    ptt(false);
+    routes = 0u;
+}
+
 int main(void)
 {
-    int points;
+    static int32_t silence[2u * DRV_CODEC_BLOCK_FRAMES], speaker[2u * DRV_CODEC_BLOCK_FRAMES];
+    int            points;
 
+    App_TxLatch_Init();
     if (App_Radio_Init() != 0 || App_Ptt_Init() != 0 || App_Radio_SetRadioMode(APP_RADIO_MODE_RX) != 0) {
         printf("FAIL: init\n");
         return 1;
     }
     expect("start", false);
+
+    /* The boot latch: no TX before every start-up step has reported success,
+     * and none at all after one that failed. */
+    ptt(true);
+    expect("PTT before the start-up is done", false);
+    ptt(false);
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_ALL, true);
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_PA_BIAS, false);
+    App_TxLatch_Seal();
+    ptt(true);
+    expect("PTT with a failed start-up step", false);
+    ptt(false);
+    expect("PTT off with a failed start-up step", false);
+    App_TxLatch_Init();
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_ALL, true);
+    App_TxLatch_Seal();
 
     ptt(true);
     points = let_in;
@@ -298,6 +380,34 @@ int main(void)
         ptt(false);
         expect("next PTT off", false);
     }
+
+    /* An ADC fault in TX: the guard cuts the PA on its own tick, and a PTT that
+     * is still held does not key up again, not even once the fault is gone. The
+     * guard also trips when the audio stalls, so let it see a block first. */
+    ptt(true);
+    audio_block(silence, speaker, DRV_CODEC_BLOCK_FRAMES, 0);
+    tx_guard(0);
+    expect("PTT on before the ADC fault", true);
+    adc_fault = true;
+    tx_guard(0);
+    if (pa_pwr || pa_bias || fpga_tx) {
+        failures++;
+        printf("FAIL: ADC fault in TX: the guard left the PA or the FPGA in TX\n");
+    }
+    run(100);
+    expect("ADC fault in TX, PTT held", false);
+    adc_fault = false;
+    run(100);
+    expect("ADC fault over, PTT still held", false);
+    ptt(false);
+    ptt(true);
+    expect("next PTT after an ADC fault", true);
+    ptt(false);
+    expect("last PTT off", false);
+
+    check_mic_gate("microphone", false);
+    check_mic_gate("microphone, next transmission", false);
+    check_mic_gate("TXIN", true);
 
     if (failures != 0) {
         printf("test_ptt: %d failures\n", failures);

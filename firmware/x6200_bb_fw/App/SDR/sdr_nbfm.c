@@ -10,6 +10,7 @@
 #include "sdr_nbfm_filters.h"
 #include "app_event.h"
 #include "sdr_iir.h"
+#include "sdr_limiter.h"
 #include "sdr_spectrum.h"
 #include "sdr_squelch_filters.h"
 
@@ -84,6 +85,7 @@ static float s_filter_audio_coeffs[SDR_NBFM_FILTER_NUM_STAGES * 5];
 static float s_filter_audio_state[SDR_NBFM_FILTER_NUM_STAGES * 4];
 
 static float s_tx_angles[SDR_NBFM_BLOCK_SIZE];
+static float s_tx_audio[SDR_NBFM_BLOCK_SIZE];
 
 /* Squelch metric: HPF 3.5 kHz on the k-scaled discriminator output, before
  * emphasis and DC block. Updated once per demod block, read in the same ISR
@@ -132,14 +134,14 @@ static void design_audio_filter(void) {
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
     (void)user;
     if (s_state.radio_mode != evt->mode) {
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         if (s_state.radio_mode == APP_RADIO_MODE_TX) {
             s_pending.reset_tx = true;
         } else if (s_state.radio_mode == APP_RADIO_MODE_RX) {
             s_pending.reset_rx = true;
         }
         s_pending.reset_metric = true;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     }
     s_state.radio_mode = evt->mode;
 }
@@ -172,10 +174,10 @@ static void nbfm_apply_band(const SdrRxCfg *cfg) {
         return;
     }
 
-    uint32_t key = Bsp_Irq_SaveLow();
+    uint32_t key = Bsp_Irq_SaveAudio();
     s_state.band = band;
     s_pending.reset_rx = true;
-    Bsp_Irq_RestoreLow(key);
+    Bsp_Irq_RestoreAudio(key);
 }
 
 static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
@@ -191,10 +193,10 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
     bool new_nfm = cfg->rx_mode == SDR_MOD_NFM;
 
     if (old_nfm != new_nfm) {
-        uint32_t key = Bsp_Irq_SaveLow();
+        uint32_t key = Bsp_Irq_SaveAudio();
         s_pending.reset_rx = true;
         s_pending.reset_metric = true;
-        Bsp_Irq_RestoreLow(key);
+        Bsp_Irq_RestoreAudio(key);
     }
     s_state.rx_mode = cfg->rx_mode;
 }
@@ -324,8 +326,11 @@ void Sdr_NBFM_Mod(const float *audio, Sdr_IQ_Data *data) {
         if (bc->emphasis) {
             v = first_order_iir(&pre, v);
         }
-        v = Sdr_DC_Filter_Apply(&s_tx_dc, v);
-        last_phase += k * v;
+        s_tx_audio[i] = Sdr_DC_Filter_Apply(&s_tx_dc, v);
+    }
+    Sdr_Limiter_Process(s_tx_audio, data->size);
+    for (size_t i = 0; i < data->size; i++) {
+        last_phase += k * s_tx_audio[i];
         /* The per-sample step is bounded below pi, so one wrap keeps the
          * accumulator small without an unbounded reduction loop. */
         if (last_phase >= (float)M_PI) {

@@ -200,9 +200,10 @@ _Static_assert(sizeof(DrvFpgaCalib) == 31, "DrvFpgaCalib layout");
  * FPGA status, fetched with a one-shot 0x02 request (Drv_Fpga_RequestStatus).
  * The FPGA answers with a 7-byte block: one flags byte, then three 16-bit
  * big-endian words. Only bits 0..1 of the flags byte are driven by the FPGA
- * (the upper bits are stale). adc_min/adc_max are the extremes of the raw ADC
- * sample seen since the previous read (the FPGA clears them after handing them
- * out); adc_raw is the instantaneous sample. The OTR bits are only
+ * (the upper bits are stale). adc_min/adc_max are the extremes of the raw
+ * 14-bit ADC sample (left-justified in the 16-bit word) seen since the previous
+ * read (the FPGA clears them after handing them out); adc_raw is the
+ * instantaneous sample. The OTR bits are only
  * trustworthy once the FPGA has settled, so the driver gates them behind a
  * warm-up count; the three words update on every read.
  */

@@ -24,6 +24,7 @@
 #include "app_stream.h"
 #include "app_telemetry.h"
 #include "app_tx_monitor.h"
+#include "app_tx_latch.h"
 #include "bsp_board.h"
 #include "bsp_boot.h"
 #include "bsp_init.h"
@@ -50,6 +51,7 @@ static void app_init(void) {
     int rc;
     int clockgen_rc;
 
+    App_TxLatch_Init();
     Bsp_Init();
     Bsp_Log_Init();
     Bsp_Boot_LogResetCause();
@@ -71,6 +73,7 @@ static void app_init(void) {
         LOG_WARN("clock gen init failed (%d), continuing", clockgen_rc);
     }
     App_Nvram_Init();
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_CALIB, App_Nvram_CalibValid());
     /* Latch the persisted charger-enable preference before the protection tick
      * starts; a stored 0 keeps the charger inhibited from the first burst. */
     App_Protect_SetChargeEnabled(App_Nvram_ChargeEnabled());
@@ -90,6 +93,7 @@ static void app_init(void) {
             LOG_ERROR("fpga still not found (%d) after clock gen retry", rc);
         }
     }
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_FPGA, rc == 0);
     Sdr_Spectrum_Init();
     App_Alc_Init();
     /* Event queues must exist before the radio can publish mode transitions. */
@@ -104,18 +108,29 @@ static void app_init(void) {
     App_Radio_Init();
     App_RadioState_Init();
     App_TxMonitor_Init();
-    App_Periph_Init();
-    (void)Drv_PaBias_Init(App_Periph_HwRev(), App_Nvram_Calib()->bias_drive,
-                          App_Nvram_Calib()->bias_final);
+    (void)App_Periph_Init();
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_PCA9535, App_Periph_PcaOk());
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_ADC, App_Periph_AdcOk());
+    rc = Drv_PaBias_Init(App_Periph_HwRev(), App_Nvram_Calib()->bias_drive,
+                         App_Nvram_Calib()->bias_final);
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_PA_BIAS, rc == 0);
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_PA_BIAS_REV,
+                       rc != 0 || Drv_PaBias_IsEnabled());
     if (App_PaTempComp_Init() != 0) {
         LOG_ERROR("pa temp comp init failed, continuing without compensation");
     }
     App_RadioRfPath_Init();
     App_Atu_Init();
+    rc = App_Protect_Init();
+    App_TxLatch_Report(APP_TX_LATCH_FAULT_PROTECT, rc == 0);
+    App_TxLatch_Seal();
+    if (App_TxLatch_IsBlocked()) {
+        LOG_WARN("tx blocked: boot latch faults 0x%02X",
+                 (unsigned)App_TxLatch_GetFaults());
+    }
     /* Extended host page before the transport: the write hook routes into it. */
     App_HostLinkExt_Init();
     App_HostLink_Init();
-    App_Protect_Init();
     if (Drv_HmKey_Init() != 0) {
         LOG_ERROR("hand-mic key init failed, continuing without hkey");
     }

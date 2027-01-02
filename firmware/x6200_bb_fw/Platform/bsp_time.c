@@ -98,3 +98,21 @@ int Bsp_Time_StartTimer(BspTimeTimer timer, BspTimeTimerCallback callback,
     }
     return 0;
 }
+
+void Bsp_Time_StopAll(void) {
+    for (uint32_t i = 0u; i < BSP_TIME_TIMER_COUNT; i++) {
+        s_timer_cb[i].callback = 0;
+        s_timer_cb[i].ctx      = 0;
+    }
+
+    HAL_NVIC_DisableIRQ(TIM6_DAC_IRQn);
+    HAL_NVIC_ClearPendingIRQ(TIM6_DAC_IRQn);
+    HAL_NVIC_DisableIRQ(TIM7_IRQn);
+    HAL_NVIC_ClearPendingIRQ(TIM7_IRQn);
+
+    (void)HAL_TIM_Base_Stop_IT(&htim6);
+    if (s_tim7_started) {
+        (void)HAL_TIM_Base_Stop_IT(&htim7);
+        s_tim7_started = false;
+    }
+}

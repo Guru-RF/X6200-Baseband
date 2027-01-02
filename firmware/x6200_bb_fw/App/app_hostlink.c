@@ -16,19 +16,20 @@
 #include "app_radio.h"
 #include "app_radio_state.h"
 #include "app_scheduler.h"
+#include "app_tx_latch.h"
 #include "board_config.h"
 #include "bsp_boot.h"
 #include "bsp_i2c_slave.h"
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
-#include "bsp_time.h"
 #include "drv_fpga.h"
 #include "drv_nvram.h"
 #include "drv_pa_bias.h"
 #include "sdr_agc.h"
 #include "sdr_audio_eq.h"
 #include "sdr_compressor.h"
+#include "sdr_cw_decoder.h"
 #include "sdr_nb.h"
 #include "sdr_notch.h"
 #include "sdr_nr.h"
@@ -60,11 +61,7 @@
 
 #define HOSTLINK_LOW_BYTE_MASK 0x000000FFu
 
-/* No hostlink frame for this long while TX is keyed (or a PTT request is
- * pending) forces RX and latches PTT until all sources are released. The
- * value is preliminary, tune on hardware. */
-#define HOSTLINK_FRAME_TIMEOUT_MS 3000u
-#define HOSTLINK_TIMEOUT_CHECK_MS 100u
+#define HOSTLINK_TIMEOUT_CHECK_MS 50u
 
 /* Command-block words are seeded to 0xFF, so an all-ones word means the host
  * never wrote it. */
@@ -94,6 +91,11 @@
 #define SPLE_ATUE_TRX_BIAS_DRIVE_OFF 0x00200000u /* bit21 */
 #define SPLE_ATUE_TRX_BIAS_FINAL_OFF 0x00400000u /* bit22 */
 #define SPLE_ATUE_TRX_IQSWAP         0x00800000u
+
+/* Host-request bits in sple_atue_trx cleared when the host is gone. */
+#define HOSTLINK_TRX_HOST_MASK \
+    (SPLE_ATUE_TRX_MTX | SPLE_ATUE_TRX_IPTT | SPLE_ATUE_TRX_CIVPTT | \
+     SPLE_ATUE_TRX_SWR_SCAN | SPLE_ATUE_TRX_CAL)
 
 /* Host command codes. */
 #define HOSTLINK_CMD_AGC      0x8002u
@@ -127,6 +129,7 @@ typedef enum {
     HOSTLINK_CMD_IDX_CMPLEVEL_CMPE = 25u,
     HOSTLINK_CMD_IDX_MONI_FFTDEC_FFTZOOMCW = 29u,
     HOSTLINK_CMD_IDX_RXFILTER = 30u,
+    HOSTLINK_CMD_IDX_CW_DEC = 32u,
     HOSTLINK_CMD_IDX_KS_KM_KIMB_CWTONE_CWVOL_CWTRAIN = 33u,
     HOSTLINK_CMD_IDX_QSKTIME_KR = 34u,
     HOSTLINK_CMD_IDX_RXEQ       = 35u,
@@ -137,11 +140,11 @@ typedef enum {
     HOSTLINK_CMD_IDX_XIT = 43u
 } HostlinkCmdIndex;
 
-/* Base-info wire image the host reads at 0x0000: a reserved byte then the
- * hardware, FPGA, firmware and build-date version fields; order and field
+/* Base-info wire image the host reads at 0x0000: a TX init fault byte then
+ * the hardware, FPGA, firmware and build-date version fields; order and field
  * sizes are the host protocol. */
 typedef struct {
-    uint8_t reserved;
+    uint8_t tx_faults; /* fault bit mask, 0 = TX ready */
     char    hw_ver[32];
     char    fpga_ver[32];
     char    fw_ver[32];
@@ -150,6 +153,10 @@ typedef struct {
 
 _Static_assert(sizeof(AppHostlinkBaseInfo) == HOSTLINK_BASE_INFO_LEN,
                "base-info wire layout");
+_Static_assert((APP_TX_LATCH_FAULT_ALL & ~0xFFu) == 0u,
+               "base-info carries the whole TX fault mask");
+_Static_assert(offsetof(AppHostlinkBaseInfo, tx_faults) == 0x00u,
+               "base-info offset");
 _Static_assert(offsetof(AppHostlinkBaseInfo, hw_ver) == 0x01u,
                "base-info offset");
 _Static_assert(offsetof(AppHostlinkBaseInfo, fpga_ver) == 0x21u,
@@ -168,12 +175,13 @@ static uint32_t          s_cmd_shadow[HOSTLINK_CMD_WORDS] BSP_RAM_D1_BSS;
 static volatile bool     s_cmd_dirty;
 static volatile uint16_t s_pending_host_cmd;
 static volatile bool     s_host_cmd_pending;
-static volatile uint32_t s_last_frame_ms;
+static bool              s_host_idle_handled;
 static bool              s_cal_host;
 static bool              s_swr_scan_host;
 
 static void build_base_info(void) {
     memset(&s_base_info, 0, sizeof(s_base_info));
+    s_base_info.tx_faults = (uint8_t)App_TxLatch_GetFaults();
 
     uint8_t hw = App_Periph_HwRev();
     (void)snprintf(s_base_info.hw_ver, sizeof(s_base_info.hw_ver),
@@ -193,23 +201,25 @@ static void build_base_info(void) {
 
 /* --- transport callbacks (ISR context) ---------------------------------- */
 
-/* The CW text and WPM registers are not decoded yet; answer zeros with the
- * requested length clamped to the region. */
-static size_t hostlink_read_zero_region(uint16_t reg, uint16_t start,
-                                        uint16_t end, uint8_t *dst,
-                                        size_t cap) {
-    size_t n = (size_t)(end - start) + 1u - (size_t)(reg - start);
+static size_t hostlink_read_cw_wpm(uint16_t reg, uint8_t *dst, size_t cap) {
+    float    wpm = Sdr_CwDecoder_GetWpm();
+    uint32_t bits;
+    size_t   off = (size_t)(reg - HOSTLINK_CW_WPM_ADDR);
+    size_t   n = 4u - off;
+
+    memcpy(&bits, &wpm, sizeof(bits));
     if (n > cap) {
         n = cap;
     }
-    memset(dst, 0, n);
+    for (size_t i = 0u; i < n; i++) {
+        dst[i] = (uint8_t)(bits >> (8u * (off + i)));
+    }
     return n;
 }
 
 static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
     size_t ext;
 
-    s_last_frame_ms = Bsp_Time_GetMs();
     App_Power_NotifyHostFrame();
 
     ext = App_HostLinkExt_Read(reg, dst, cap);
@@ -249,13 +259,17 @@ static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
     }
 
     if (reg >= HOSTLINK_CW_TEXT_ADDR && reg <= HOSTLINK_CW_TEXT_END) {
-        return hostlink_read_zero_region(reg, HOSTLINK_CW_TEXT_ADDR,
-                                         HOSTLINK_CW_TEXT_END, dst, cap);
+        size_t n = (size_t)(HOSTLINK_CW_TEXT_END - reg) + 1u;
+
+        if (n > cap) {
+            n = cap;
+        }
+        return Sdr_CwDecoder_ReadText(
+            (uint16_t)(reg - HOSTLINK_CW_TEXT_ADDR), dst, n);
     }
 
     if (reg >= HOSTLINK_CW_WPM_ADDR && reg <= HOSTLINK_CW_WPM_END) {
-        return hostlink_read_zero_region(reg, HOSTLINK_CW_WPM_ADDR,
-                                         HOSTLINK_CW_WPM_END, dst, cap);
+        return hostlink_read_cw_wpm(reg, dst, cap);
     }
 
     /* Unused regions: the client does not read them, answer zeros. */
@@ -337,7 +351,6 @@ static void calib_write_filtered(uint16_t off, const uint8_t *data, size_t len) 
 }
 
 static void hostlink_write(uint16_t reg, const uint8_t *data, size_t len) {
-    s_last_frame_ms = Bsp_Time_GetMs();
     App_Power_NotifyHostFrame();
 
     if (App_HostLinkExt_Write(reg, data, len)) {
@@ -415,7 +428,6 @@ static void hostlink_run_host_cmd(uint16_t cmd) {
     case HOSTLINK_CMD_IAP:
         LOG_INFO("host cmd 0x800A (IAP)");
         App_Radio_EmergencyTxOff();
-        Bsp_Time_DelayMs(100);
         Bsp_Boot_EnterIap();
         break;
     default:
@@ -746,6 +758,16 @@ static void cmd_cmplevel_cmpe(uint32_t value) {
     Sdr_Compressor_Enable(cmpe);
 }
 
+static void cmd_cw_dec(uint32_t value) {
+    uint8_t threshold = (uint8_t)(value & HOSTLINK_LOW_BYTE_MASK);
+    bool    enabled   = (value & 0x00000100u) != 0u;
+
+    if (threshold > APP_RADIO_STATE_CW_DEC_THRESH_MAX) {
+        threshold = APP_RADIO_STATE_CW_DEC_THRESH_MAX;
+    }
+    App_RadioState_SetCwDecoder(enabled, threshold);
+}
+
 static void cmd_ks_km_kimb_cwtone_cwvol_cwtrain(uint32_t value) {
     /* ks [7:0] key speed (WPM, clamped 5..50), km [9:8] key mode,
      * kimb [11:10] paddle mode (0=iambic A, 1=iambic B, 2=ultimatic),
@@ -868,6 +890,7 @@ static void (*const s_cmd_handlers[HOSTLINK_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_CMD_IDX_CMPLEVEL_CMPE] = cmd_cmplevel_cmpe,
     [HOSTLINK_CMD_IDX_MONI_FFTDEC_FFTZOOMCW] = cmd_moni_fftdec,
     [HOSTLINK_CMD_IDX_RXFILTER] = cmd_rxfilter,
+    [HOSTLINK_CMD_IDX_CW_DEC] = cmd_cw_dec,
     [HOSTLINK_CMD_IDX_KS_KM_KIMB_CWTONE_CWVOL_CWTRAIN] =
         cmd_ks_km_kimb_cwtone_cwvol_cwtrain,
     [HOSTLINK_CMD_IDX_QSKTIME_KR] = cmd_qsktime_kr,
@@ -926,24 +949,54 @@ static void hostlink_task(void) {
     }
 }
 
-static void hostlink_timeout_task(void) {
+static void hostlink_host_loss(void) {
     AppPttStatus st;
-    uint32_t     now;
+    bool         tuning = App_Atu_IsTuning();
+    bool         keyed  = App_Radio_GetRadioMode() == APP_RADIO_MODE_TX ||
+                          App_Ptt_GetSource() != APP_PTT_SOURCE_NONE;
 
     App_Ptt_GetStatus(&st);
-    if (st.blocked) {
+    if (st.mtx || st.iptt || st.civptt || st.hptt || st.cwkey || st.calib ||
+        st.atu_tune || st.swr_scan || st.two_tone || st.tandem_cal) {
+        keyed = true;
+    }
+    if (keyed || tuning) {
+        LOG_WARN("hostlink timeout, forcing rx");
+        App_Ptt_ForceRx();
+    }
+    if (tuning) {
+        App_Atu_Abort();
+    }
+
+    App_Ptt_SetMtx(false);
+    App_Ptt_SetIptt(false);
+    App_Ptt_SetCivPtt(false);
+    App_Ptt_SetSwrScan(false);
+    App_Ptt_SetCalibrate(false);
+    s_swr_scan_host = false;
+    s_cal_host      = false;
+
+    App_RadioState_Begin();
+    App_RadioState_SetSwrScan(false);
+    App_RadioState_Apply();
+
+    uint32_t basepri = Bsp_Irq_SaveLow();
+
+    s_cmd_shadow[HOSTLINK_CMD_IDX_SPLE_ATUE_TRX] &= ~HOSTLINK_TRX_HOST_MASK;
+    s_cmd_rx[HOSTLINK_CMD_IDX_SPLE_ATUE_TRX]     &= ~HOSTLINK_TRX_HOST_MASK;
+    Bsp_Irq_RestoreLow(basepri);
+}
+
+static void hostlink_timeout_task(void) {
+    if (!App_Power_IsHostIdle()) {
+        s_host_idle_handled = false;
         return;
     }
-    if (App_Radio_GetRadioMode() != APP_RADIO_MODE_TX &&
-        App_Ptt_GetSource() == APP_PTT_SOURCE_NONE) {
+    if (s_host_idle_handled) {
         return;
     }
-    now = Bsp_Time_GetMs();
-    if ((int32_t)(now - s_last_frame_ms) < (int32_t)HOSTLINK_FRAME_TIMEOUT_MS) {
-        return;
-    }
-    LOG_WARN("hostlink timeout, forcing rx");
-    App_Ptt_ForceRx();
+    s_host_idle_handled = true;
+    hostlink_host_loss();
 }
 
 /* --- init --------------------------------------------------------------- */
@@ -953,10 +1006,12 @@ int App_HostLink_Init(void) {
 
     memset(s_cmd_rx, 0xFF, sizeof(s_cmd_rx));
     memset(s_cmd_shadow, 0xFF, sizeof(s_cmd_shadow));
-    s_cmd_dirty        = false;
-    s_pending_host_cmd = 0u;
-    s_host_cmd_pending = false;
-    s_last_frame_ms    = Bsp_Time_GetMs();
+    s_cmd_dirty         = false;
+    s_pending_host_cmd  = 0u;
+    s_host_cmd_pending  = false;
+    s_host_idle_handled = false;
+    s_cal_host          = false;
+    s_swr_scan_host     = false;
 
     if (Bsp_I2cSlave_Init(hostlink_write, hostlink_read) != 0) {
         LOG_ERROR("i2c slave init failed");

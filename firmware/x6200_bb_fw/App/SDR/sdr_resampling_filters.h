@@ -380,6 +380,152 @@ static const float32_t sdr_decim_96_15_coeffs[SDR_DECIM_96_15_NUM_TAPS] = {
 };
 
 /*
+ * sdr_decim_cw_12_6
+ *   Kind            : half-band FIR, decimation by 2
+ *   Input rate      : 12 kHz
+ *   Output rate     : 6 kHz (decimation by 2)
+ *   Passband edge   : 0.6 kHz
+ *   Stopband edge   : 5.4 kHz
+ *   Requested order : N=6
+ *   Adjusted order  : N=6 (7 taps, odd)
+ *   Structure       : forced half-band zeros (max |w| before snap 4.34394e-05)
+ *   Measured        : passband ripple 0.004 dB, stopband attenuation 66.675 dB
+ *   Purpose         : CW decoder IQ 12 -> 6 kHz
+ */
+#define SDR_DECIM_CW_12_6_NUM_TAPS 7u
+#define SDR_DECIM_CW_12_6_HALFBAND_CENTER 3u
+#define SDR_DECIM_CW_12_6_HALFBAND_PHASE 0u
+_Static_assert((SDR_DECIM_CW_12_6_NUM_TAPS & 1u) == 1u, "sdr_decim_cw_12_6 tap count must be odd");
+
+static const float32_t sdr_decim_cw_12_6_coeffs[SDR_DECIM_CW_12_6_NUM_TAPS] = {
+    -0.0336596156f,
+    0.0f,
+    0.283659616f,
+    0.5f,
+    0.283659616f,
+    0.0f,
+    -0.0336596156f,
+};
+
+/*
+ * sdr_decim_cw_6_3
+ *   Kind            : half-band FIR, decimation by 2
+ *   Input rate      : 6 kHz
+ *   Output rate     : 3 kHz (decimation by 2)
+ *   Passband edge   : 0.6 kHz
+ *   Stopband edge   : 2.4 kHz
+ *   Requested order : N=14
+ *   Adjusted order  : N=14 (15 taps, odd)
+ *   Structure       : forced half-band zeros (max |w| before snap 7.886e-05)
+ *   Measured        : passband ripple 0.001 dB, stopband attenuation 83.542 dB
+ *   Purpose         : CW decoder IQ 6 -> 3 kHz
+ */
+#define SDR_DECIM_CW_6_3_NUM_TAPS 15u
+#define SDR_DECIM_CW_6_3_HALFBAND_CENTER 7u
+#define SDR_DECIM_CW_6_3_HALFBAND_PHASE 0u
+_Static_assert((SDR_DECIM_CW_6_3_NUM_TAPS & 1u) == 1u, "sdr_decim_cw_6_3 tap count must be odd");
+
+static const float32_t sdr_decim_cw_6_3_coeffs[SDR_DECIM_CW_6_3_NUM_TAPS] = {
+    -0.00246818263f,
+    0.0f,
+    0.0169500764f,
+    0.0f,
+    -0.0676615923f,
+    0.0f,
+    0.303179699f,
+    0.5f,
+    0.303179699f,
+    0.0f,
+    -0.0676615923f,
+    0.0f,
+    0.0169500764f,
+    0.0f,
+    -0.00246818263f,
+};
+
+/*
+ * sdr_decim_cw_3_1p5
+ *   Kind            : half-band FIR, decimation by 2
+ *   Input rate      : 3 kHz
+ *   Output rate     : 1.5 kHz (decimation by 2)
+ *   Passband edge   : 0.6 kHz
+ *   Stopband edge   : 0.9 kHz
+ *   Requested order : N=60
+ *   Adjusted order  : N=60 (61 taps, odd)
+ *   Structure       : forced half-band zeros (max |w| before snap 1.87405e-05)
+ *   Measured        : passband ripple 0.000 dB, stopband attenuation 92.768 dB
+ *   Purpose         : CW decoder IQ 3 -> 1.5 kHz
+ */
+#define SDR_DECIM_CW_3_1P5_NUM_TAPS 61u
+#define SDR_DECIM_CW_3_1P5_HALFBAND_CENTER 30u
+#define SDR_DECIM_CW_3_1P5_HALFBAND_PHASE 1u
+_Static_assert((SDR_DECIM_CW_3_1P5_NUM_TAPS & 1u) == 1u, "sdr_decim_cw_3_1p5 tap count must be odd");
+
+static const float32_t sdr_decim_cw_3_1p5_coeffs[SDR_DECIM_CW_3_1P5_NUM_TAPS] = {
+    0.0f,
+    3.50415818e-05f,
+    0.0f,
+    -0.000121489653f,
+    0.0f,
+    0.00031721396f,
+    0.0f,
+    -0.000698410521f,
+    0.0f,
+    0.00137230545f,
+    0.0f,
+    -0.00248095386f,
+    0.0f,
+    0.00420765097f,
+    0.0f,
+    -0.0067896873f,
+    0.0f,
+    0.0105482367f,
+    0.0f,
+    -0.0159612125f,
+    0.0f,
+    0.0238489127f,
+    0.0f,
+    -0.0358983318f,
+    0.0f,
+    0.0564684733f,
+    0.0f,
+    -0.101636676f,
+    0.0f,
+    0.316788927f,
+    0.5f,
+    0.316788927f,
+    0.0f,
+    -0.101636676f,
+    0.0f,
+    0.0564684733f,
+    0.0f,
+    -0.0358983318f,
+    0.0f,
+    0.0238489127f,
+    0.0f,
+    -0.0159612125f,
+    0.0f,
+    0.0105482367f,
+    0.0f,
+    -0.0067896873f,
+    0.0f,
+    0.00420765097f,
+    0.0f,
+    -0.00248095386f,
+    0.0f,
+    0.00137230545f,
+    0.0f,
+    -0.000698410521f,
+    0.0f,
+    0.00031721396f,
+    0.0f,
+    -0.000121489653f,
+    0.0f,
+    3.50415818e-05f,
+    0.0f,
+};
+
+/*
  * sdr_interp_24_5
  *   Kind            : FIR interpolator, interpolation by 2
  *   Input rate      : 12 kHz

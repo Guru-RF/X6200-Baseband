@@ -17,6 +17,7 @@
 #include "sdr_config.h"
 #include "sdr_rx.h"
 #include "sdr_cw.h"
+#include "sdr_cw_decoder.h"
 #include "sdr_rds.h"
 #include "sdr_squelch.h"
 #include "sdr_spectrum.h"
@@ -57,6 +58,8 @@ typedef struct {
     bool          cw_train;
     uint32_t      cw_qsk_time_ms;
     uint32_t      cw_dash_ratio_x10;
+    bool          cw_dec_enabled;
+    uint8_t       cw_dec_thresh; /* host units, 0.5 dB per step */
     uint8_t       rxvol;
     int8_t        hpr_gain_db;
     bool          hpr_mute;
@@ -87,6 +90,8 @@ static bool          s_edit_pending;
 #define APP_RADIO_STATE_OFFSET_MAX_HZ 2000
 /* Speaker DAC digital level at maximum HPR gain. */
 #define APP_RADIO_STATE_SPEAKER_DB  (-41.0f)
+#define APP_RADIO_STATE_CW_DEC_BASE_DB 7.0f
+#define APP_RADIO_STATE_CW_DEC_STEP_DB 0.5f
 
 /* Speaker-DAC multipliers for the 0 / 0.5 dB fine step (also the voice_rec
  * speaker scale) and the fixed host-DAC multiplier. */
@@ -170,6 +175,10 @@ static void publish_initial_blocks(void) {
     Sdr_Rx_SetConfig(&rx);
     App_Event_NotifyTxCfg(&tx);
     App_Event_NotifyKeyTone(&tone);
+    Sdr_CwDecoder_SetEnabled(s_state.cw_dec_enabled);
+    Sdr_CwDecoder_SetThresholdDb(
+        APP_RADIO_STATE_CW_DEC_BASE_DB +
+        (float)s_state.cw_dec_thresh * APP_RADIO_STATE_CW_DEC_STEP_DB);
 }
 
 int App_RadioState_Init(void) {
@@ -209,6 +218,10 @@ int App_RadioState_Init(void) {
     s_state.cw_train        = false;
     s_state.cw_qsk_time_ms    = 100u;
     s_state.cw_dash_ratio_x10 = 30u;
+    s_state.cw_dec_enabled    = true;
+    s_state.cw_dec_thresh     = 0x23u;
+    s_edit.cw_dec_enabled     = s_state.cw_dec_enabled;
+    s_edit.cw_dec_thresh      = s_state.cw_dec_thresh;
     /* Split is off at boot, so TX follows the active VFO. */
     s_state.tx_mode = s_state.mode[s_state.active_vfo];
     s_edit.tx_mode  = s_edit.mode[s_edit.active_vfo];
@@ -274,6 +287,7 @@ static void apply_branch_freq(uint32_t old_freq, uint32_t new_freq,
     App_RadioRfPath_SetFreq(new_freq);
     App_Alc_NotifyFrequency(new_freq);
     Sdr_Spectrum_NotifyRetune();
+    Sdr_CwDecoder_NotifyRetune();
 }
 
 void App_RadioState_Apply(void) {
@@ -367,6 +381,7 @@ void App_RadioState_Apply(void) {
         LOG_WARN("keyed tx path change refused, forcing rx");
         App_Ptt_ForceRx();
         Sdr_Spectrum_NotifyRetune();
+        Sdr_CwDecoder_NotifyRetune();
     } else {
         apply_branch_freq(tx_active ? old_tx_freq : old_rx_freq,
                           tx_active ? new_tx_freq : new_rx_freq, tx_active);
@@ -481,6 +496,13 @@ void App_RadioState_Apply(void) {
         s_state.cw_dash_ratio_x10 != old.cw_dash_ratio_x10) {
         Sdr_CW_SetQskTimeAndRatio(s_state.cw_qsk_time_ms,
                                   s_state.cw_dash_ratio_x10);
+    }
+    if (s_state.cw_dec_enabled != old.cw_dec_enabled ||
+        s_state.cw_dec_thresh != old.cw_dec_thresh) {
+        Sdr_CwDecoder_SetEnabled(s_state.cw_dec_enabled);
+        Sdr_CwDecoder_SetThresholdDb(
+            APP_RADIO_STATE_CW_DEC_BASE_DB +
+            (float)s_state.cw_dec_thresh * APP_RADIO_STATE_CW_DEC_STEP_DB);
     }
 
     /* The spectrum path mirrors the committed active-VFO configuration. Do not
@@ -800,6 +822,18 @@ void App_RadioState_SetCwQskTimeAndRatio(uint32_t qsk_ms,
     }
     s_edit.cw_qsk_time_ms    = qsk_ms;
     s_edit.cw_dash_ratio_x10 = dash_ratio_x10;
+}
+
+void App_RadioState_SetCwDecoder(bool enabled, uint8_t threshold) {
+    if (!s_edit_pending) {
+        LOG_ERROR("set cw decoder outside staged edit");
+        return;
+    }
+    if (threshold > APP_RADIO_STATE_CW_DEC_THRESH_MAX) {
+        threshold = APP_RADIO_STATE_CW_DEC_THRESH_MAX;
+    }
+    s_edit.cw_dec_enabled = enabled;
+    s_edit.cw_dec_thresh  = threshold;
 }
 
 uint32_t App_RadioState_GetRxFreq(void) {
