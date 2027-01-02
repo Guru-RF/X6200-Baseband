@@ -81,6 +81,24 @@ static uint32_t s_tx_settle_until_ms;
 static volatile uint32_t s_tx_mute_until_ms;
 static volatile bool     s_tx_mute_hold;
 
+/* TX microphone entry gate: the PTT button shares the enclosure with the
+ * microphone and the codec DMA still holds the mechanical click when the path
+ * switches to TX. Tune the hold-off and ramp on hardware. */
+#define APP_RADIO_TX_MIC_MUTE_BLOCKS 4u
+#define APP_RADIO_TX_MIC_RAMP_BLOCKS 4u
+#define APP_RADIO_TX_MIC_MUTE_SAMPLES \
+    (APP_RADIO_TX_MIC_MUTE_BLOCKS * DRV_CODEC_BLOCK_FRAMES)
+#define APP_RADIO_TX_MIC_RAMP_SAMPLES \
+    (APP_RADIO_TX_MIC_RAMP_BLOCKS * DRV_CODEC_BLOCK_FRAMES)
+#define APP_RADIO_TX_MIC_GATE_SAMPLES \
+    (APP_RADIO_TX_MIC_MUTE_SAMPLES + APP_RADIO_TX_MIC_RAMP_SAMPLES)
+_Static_assert(APP_RADIO_TX_MIC_RAMP_SAMPLES > 0u,
+               "tx mic ramp must not be empty");
+
+/* Samples consumed by the TX microphone entry gate; fully open at
+ * APP_RADIO_TX_MIC_GATE_SAMPLES. Written by the audio ISR and reset on entry. */
+static volatile uint32_t s_tx_mic_gate_pos;
+
 /* TX stall guard: TIM7 watches main-loop and audio-block heartbeats and the
  * ADC fault latch, and drops the PA if any of them trips in TX. Emergency RX is
  * then completed in main loop. */
@@ -753,6 +771,26 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         s_mic_audio[i] = (float)in_audio_buf[2 * i] * left_in_k;
     }
 
+    if (tx_in == APP_RADIO_TX_IN_MIC &&
+        s_tx_mic_gate_pos < APP_RADIO_TX_MIC_GATE_SAMPLES) {
+        for (size_t i = 0; i < n_samples; i++) {
+            uint32_t pos = s_tx_mic_gate_pos;
+            float gain;
+
+            if (pos >= APP_RADIO_TX_MIC_GATE_SAMPLES) {
+                break;
+            }
+            if (pos < APP_RADIO_TX_MIC_MUTE_SAMPLES) {
+                gain = 0.0f;
+            } else {
+                gain = (float)(pos - APP_RADIO_TX_MIC_MUTE_SAMPLES + 1u) /
+                       (float)APP_RADIO_TX_MIC_RAMP_SAMPLES;
+            }
+            s_mic_audio[i] *= gain;
+            s_tx_mic_gate_pos = pos + 1u;
+        }
+    }
+
     /* Microphone EQ for the receive-side microphone branches: voice recording
      * and the host MIC tap. In transmit it runs after the compressor in
      * Sdr_Tx_Process. The USB and host inputs bypass it. */
@@ -1281,6 +1319,12 @@ static void radio_rx_hardware_commit(void) {
 }
 
 static void radio_mode_commit_tail(AppRadioMode from, AppRadioMode to) {
+    if (from != APP_RADIO_MODE_TX && to == APP_RADIO_MODE_TX) {
+        uint32_t key = Bsp_Irq_SaveAudio();
+
+        s_tx_mic_gate_pos = 0u;
+        Bsp_Irq_RestoreAudio(key);
+    }
     s_radio_mode = to;
     s_tx_muted_stream = false;
     if (from == APP_RADIO_MODE_TX && to != APP_RADIO_MODE_TX) {
@@ -1402,6 +1446,7 @@ int App_Radio_Init(void) {
 
     s_tx_emergency    = false;
     s_tx_mute_hold    = false;
+    s_tx_mic_gate_pos = APP_RADIO_TX_MIC_GATE_SAMPLES;
     s_tx_source_last  = APP_PTT_SOURCE_NONE;
     s_tx_exit.phase           = APP_RADIO_TX_EXIT_NONE;
     s_tx_exit.ramp_done       = false;

@@ -437,8 +437,8 @@ static void band_reset_state(SdrCompressorBand *b)
     b->power_sum = 0.0f;
     b->block_peak = 0.0f;
     b->level_comp = 0.0f;
-    b->level_gate = 0.0f;
-    b->gain_db = 0.0f;
+    b->level_gate = 20.0f;
+    b->gain_db = 20.0f;
     b->rms_in_db = -120.0f;
     b->rms_out_db = -120.0f;
     b->applied_db = 0.0f;
@@ -509,10 +509,6 @@ static void reset(void)
 {
     band_reset_state(&s_comp.low);
     band_reset_state(&s_comp.high);
-    band_reset_noise(&s_comp.low,
-                     s_comp.low.threshold_db - s_comp.low.th_offset);
-    band_reset_noise(&s_comp.high,
-                     s_comp.high.threshold_db - s_comp.high.th_offset);
     crossover_reset();
 }
 
@@ -592,6 +588,8 @@ void Sdr_Compressor_Init(void)
 
     c->enabled = true;
     reset();
+    band_reset_noise(&c->low, c->low.threshold_db - c->low.th_offset);
+    band_reset_noise(&c->high, c->high.threshold_db - c->high.th_offset);
 
     if (App_Event_SubscribeRxTx(on_rx_tx, NULL)) {
         LOG_ERROR("App_Event_SubscribeRxTx failed");

@@ -161,7 +161,6 @@ GIVES(uint8_t, App_RadioState_GetImicg, 0u)
 GIVES(uint8_t, App_RadioState_GetLing, 0u)
 GIVES(uint8_t, App_RadioState_GetLoutg, 0u)
 GIVES(uint8_t, App_RadioState_GetMicSel, 0u)
-GIVES(uint8_t, App_Stream_GetHostAudioRoutes, 0u)
 GIVES(uint32_t, App_RadioRfPath_TxBlankRemainingMs, 0u)
 GIVES(uint32_t, App_RadioState_GetRxFreq, 14074000u)
 GIVES(uint32_t, App_RadioState_GetTxFreq, 14074000u)
@@ -192,10 +191,22 @@ uint32_t Drv_Fpga_TxWrite(const int32_t *i, const int32_t *q, uint32_t count) { 
 void App_Alc_ProcessTxBlock(float *i, float *q, uint32_t count) { (void)i; (void)q; (void)count; }
 void Sdr_Spectrum_AppendTx(const float *i, const float *q, uint32_t count) { (void)i; (void)q; (void)count; }
 
-/* Only linked in: the test does not run the audio interrupt itself. */
-int  Drv_Codec_SetBlockCallback(DrvCodecBlockCb cb, void *ctx) { (void)cb; (void)ctx; return 0; }
+/* The audio interrupt, which only the microphone gate test runs: the host's
+ * TXIN stream carries a steady 0.25, and the test sees the lowest and the
+ * highest sample of a block that reaches the modulator. */
+static DrvCodecBlockCb audio_block;
+static uint8_t         routes;
+static float           mod_min, mod_max;
+int  Drv_Codec_SetBlockCallback(DrvCodecBlockCb cb, void *ctx) { audio_block = cb; (void)ctx; return 0; }
+uint8_t App_Stream_GetHostAudioRoutes(void) { return routes; }
 size_t App_Stream_ReadAudio(uint8_t type, int16_t *pcm, size_t samples)
-{ (void)type; (void)pcm; (void)samples; return 0u; }
+{
+    (void)type;
+    for (size_t k = 0u; k < samples; k++) {
+        pcm[k] = 8192;
+    }
+    return samples;
+}
 void App_Stream_SendAudio(uint8_t type, const int16_t *pcm, size_t samples) { (void)type; (void)pcm; (void)samples; }
 void Sdr_AudioEq_Process(SdrAudioEqProfile profile, float *samples, uint32_t size)
 { (void)profile; (void)samples; (void)size; }
@@ -204,13 +215,26 @@ uint32_t Sdr_Audio_Decim_Process(SdrAudioDecim *d, const float *in, uint32_t in_
 { (void)d; (void)in; (void)in_size; (void)out; return 0u; }
 void Sdr_Audio_Interp_Init24To48(SdrAudioInterp *r, float32_t *state) { (void)r; (void)state; }
 uint32_t Sdr_Audio_Interp_Process(SdrAudioInterp *r, const float *in, uint32_t in_size, float *out)
-{ (void)r; (void)in; (void)in_size; (void)out; return 0u; }
+{
+    (void)r;
+    for (uint32_t k = 0u; k < 2u * in_size; k++) {
+        out[k] = in[k / 2u];
+    }
+    return 2u * in_size;
+}
 bool Sdr_Rx_Process(float *audio48, uint32_t n) { (void)audio48; (void)n; return false; }
 void Sdr_Rx_SetAudioTap(SdrRxAudioTapFn fn, void *ctx) { (void)fn; (void)ctx; }
 void Sdr_TwoTone_Process(uint32_t n, float *out_i, float *out_q) { (void)n; (void)out_i; (void)out_q; }
 void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode, bool mic_input, float *out_i, float *out_q,
                     float *monitor)
-{ (void)audio48; (void)n; (void)mode; (void)mic_input; (void)out_i; (void)out_q; (void)monitor; }
+{
+    (void)mode; (void)mic_input; (void)out_i; (void)out_q; (void)monitor;
+    mod_min = mod_max = audio48[0];
+    for (uint32_t k = 1u; k < n; k++) {
+        mod_min = audio48[k] < mod_min ? audio48[k] : mod_min;
+        mod_max = audio48[k] > mod_max ? audio48[k] : mod_max;
+    }
+}
 
 /* The main loop, with a millisecond of samples to the FPGA while in TX: they
  * move the ramp of a TX exit. */
@@ -255,6 +279,37 @@ static void ptt(bool on)
     let_in = 0;
     App_Ptt_SetIptt(on);
     run(100);
+}
+
+/* The click of the PTT button is in the first microphone samples of a
+ * transmission: four blocks are silent, the next four fade in. What the host
+ * sends on TXIN has no click and starts at once. */
+static void check_mic_gate(const char *step, bool txin)
+{
+    static int32_t in[2u * DRV_CODEC_BLOCK_FRAMES], out[2u * DRV_CODEC_BLOCK_FRAMES];
+    float          before = 0.0f;
+
+    for (uint32_t k = 0u; k < DRV_CODEC_BLOCK_FRAMES; k++) {
+        in[2u * k] = 1 << 28;
+    }
+    routes = txin ? APP_STREAM_ROUTE_TXIN : 0u;
+    ptt(true);
+    for (int b = 0; b < 10; b++) {
+        audio_block(in, out, DRV_CODEC_BLOCK_FRAMES, 0);
+        bool steady = mod_min == mod_max && mod_min > 0.0f;
+        bool ok     = txin    ? steady
+                      : b < 4 ? mod_min == 0.0f && mod_max == 0.0f
+                      : b < 8 ? mod_min > before && mod_max > mod_min
+                              : steady && mod_min >= before;
+        if (!ok) {
+            failures++;
+            printf("FAIL: %s, block %d: %.3f to %.3f reaches the modulator\n", step, b, (double)mod_min,
+                   (double)mod_max);
+        }
+        before = mod_max;
+    }
+    ptt(false);
+    routes = 0u;
 }
 
 int main(void)
@@ -343,6 +398,10 @@ int main(void)
     expect("next PTT after an ADC fault", true);
     ptt(false);
     expect("last PTT off", false);
+
+    check_mic_gate("microphone", false);
+    check_mic_gate("microphone, next transmission", false);
+    check_mic_gate("TXIN", true);
 
     if (failures != 0) {
         printf("test_ptt: %d failures\n", failures);

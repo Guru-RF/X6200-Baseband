@@ -74,6 +74,11 @@ keyed does not re-select the audio input on the fly: it forces RX and latches
 held PTT sources. The microphone pre-conditioning and equalizer apply only to
 the microphone input; the host and USB line-ins bypass them.
 
+When a transmission starts, the first 5.3 ms from the microphone are muted and the
+next 5.3 ms fade in: the PTT button sits in the same housing, and its click would
+go out. The `MIC` frames to the host have the same gap; `TXIN` and the line-ins
+start at once.
+
 When the optional host audio stream is enabled (see
 [custom-audio-protocol.md](custom-audio-protocol.md)), a host `TXIN` frame
 replaces the modulator audio for any source that carries it, and the microphone
@@ -105,13 +110,16 @@ floor so the gate adapts to the room without a manual adjustment. A steady tone
 looks like noise too, so the threshold may rise at most 6 dB above its default,
 which keeps a tone at -20 dBFS or louder within 6 dB of its level; it may fall
 at most 21 dB below. During digital silence, such as a pause in the host's
-`TXIN` stream, it returns to the default. The host can enable or disable the
-compressor and select the compression ratio. Host and USB line-in audio bypass
-the rotator, the compressor, the microphone equalizer and the voice clipper;
-`TXIN` passes through them in every mode, `-D` modes included. Narrow FM leaves
-the compressor out, for the microphone and for `TXIN`, so there the level at the
-microphone sets the deviation. The voice clipper is the only peak control in
-front of CESSB, which shapes the envelope itself.
+`TXIN` stream, it returns to the default. The measured noise floor carries over
+from one transmission to the next. Each transmission starts with both bands
+turned down by 20 dB and opens in 5 to 35 ms, so its first syllable does not
+overshoot. The host can enable or disable the compressor and select the
+compression ratio. Host and USB line-in audio bypass the rotator, the
+compressor, the microphone equalizer and the voice clipper; `TXIN` passes
+through them in every mode, `-D` modes included. Narrow FM leaves the compressor
+out, for the microphone and for `TXIN`, so there the level at the microphone
+sets the deviation. The voice clipper is the only peak control in front of
+CESSB, which shapes the envelope itself.
 
 ## Peak limiter for AM and FM
 
